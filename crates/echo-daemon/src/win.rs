@@ -2,8 +2,26 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
+
+static UI_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// 收紧动态库搜索路径，防止提权运行于用户可写目录时被同目录同名 DLL 劫持。
+pub fn harden_dll_search() {
+    // SAFETY: 进程启动早期调用，仅设置默认系统 DLL 搜索目录。
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
+/// 当后台从受保护目录启动时，由 `--ui-dir` 指定 `Echo.exe` 所在目录。
+pub fn set_ui_dir(dir: PathBuf) {
+    let _ = UI_DIR.set(dir);
+}
 
 /// 以 NUL 结尾的 UTF-16。
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -55,8 +73,11 @@ impl Drop for OwnedHandle {
     }
 }
 
-/// `exe` 所在目录下的文件（例如 `Echo.exe`）。
+/// `Echo.exe` 等同级程序路径：若指定了 `--ui-dir`（受保护目录提权自启），优先从该目录查找。
 pub fn sibling_exe(name: &str) -> Option<std::path::PathBuf> {
+    if let Some(dir) = UI_DIR.get() {
+        return Some(dir.join(name));
+    }
     let exe = std::env::current_exe().ok()?;
     Some(exe.parent()?.join(name))
 }
