@@ -201,6 +201,7 @@ fn load_from_config(ui: &AppWindow, ctx: &AppCtx) {
     data.set_font_size_index(cfg.appearance.font_size.index() as i32);
     let r = &cfg.record;
     data.set_allowlist(r.allowlist_enabled);
+    data.set_keyboard_hook(r.keyboard_hook);
     let zones = zone_options(r.time_zone().fixed.map(|offset| offset.0 / 60));
     let index = zones
         .iter()
@@ -455,6 +456,12 @@ fn setup_record(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     data.on_set_allowlist(move |enabled| {
         let Some(ui) = weak.upgrade() else { return };
         save_record(&ui, &c, |r| r.allowlist_enabled = enabled);
+    });
+
+    let (weak, c) = (ui.as_weak(), ctx.clone());
+    data.on_set_keyboard_hook(move |enabled| {
+        let Some(ui) = weak.upgrade() else { return };
+        save_record(&ui, &c, |r| r.keyboard_hook = enabled);
     });
 
     let (weak, c) = (ui.as_weak(), ctx.clone());

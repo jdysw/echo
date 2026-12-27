@@ -61,6 +61,7 @@ pub struct Daemon {
     pub tray: Tray,
     pub pipe: Option<PipeServer>,
     pub hook: Option<Hook>,
+    pub kbd_hook: Option<crate::kbd_hook::KbdHook>,
     pub scheduler: Scheduler,
     pub toaster: Toaster,
     pub started_at: i64,
@@ -102,6 +103,7 @@ impl Daemon {
             tray: Tray::new(hwnd),
             pipe: None,
             hook: None,
+            kbd_hook: None,
             scheduler: Scheduler::default(),
             toaster: Toaster::default(),
             started_at: now,
@@ -126,9 +128,7 @@ impl Daemon {
         let now = now_unix();
         self.sync_app_filter();
         let hwnd = self.hwnd;
-        if !input::register(hwnd) {
-            echo_core::log_error!("注册 Raw Input 失败");
-        }
+        self.sync_keyboard_backend(false);
         self.hook = Hook::install(hwnd);
         if self.hook.is_none() {
             echo_core::log_error!("SetWinEventHook 失败");
@@ -399,7 +399,34 @@ impl Daemon {
     }
 
     /// 退出前：记事件、结束区间、落盘、移除托盘。
+    /// 按 `config.record.keyboard_hook` 切换键盘采集后端（底层钩子 / Raw Input），鼠标始终走 Raw Input。
+    pub fn sync_keyboard_backend(&mut self, force_reinstall: bool) {
+        let hwnd = self.hwnd;
+        if self.config.record.keyboard_hook {
+            if force_reinstall || self.kbd_hook.is_none() {
+                self.kbd_hook = None;
+                self.kbd_hook = crate::kbd_hook::KbdHook::install(hwnd);
+            }
+            if self.kbd_hook.is_some() {
+                if !input::register(hwnd, false) {
+                    echo_core::log_error!("注册鼠标 Raw Input 失败");
+                }
+                echo_core::log_info!("键盘采集后端：底层钩子 (WH_KEYBOARD_LL)");
+                return;
+            }
+            echo_core::log_warn!("挂载底层键盘钩子失败，已回退 Raw Input");
+        } else {
+            self.kbd_hook = None;
+        }
+        if !input::register(hwnd, true) {
+            echo_core::log_error!("注册 Raw Input 失败");
+        } else {
+            echo_core::log_info!("键盘采集后端：Raw Input");
+        }
+    }
+
     pub fn shutdown(&mut self, kind: SysEventKind) {
+        self.kbd_hook = None;
         if self.quitting {
             return;
         }

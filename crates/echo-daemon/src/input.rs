@@ -11,8 +11,8 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RAWKEYBOARD, RAWMOUSE, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
-    RegisterRawInputDevices,
+    RAWKEYBOARD, RAWMOUSE, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD,
+    RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CURSORINFO, GetCursorInfo, RI_KEY_BREAK, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, WHEEL_DELTA,
@@ -29,21 +29,32 @@ const RI_MOUSE_MIDDLE_DOWN: u16 = 0x0010;
 const MAX_JUMP_PX: f64 = 1500.0;
 const MM_PER_INCH: f64 = 25.4;
 
-pub fn register(hwnd: HWND) -> bool {
-    let dev = |usage| RAWINPUTDEVICE {
+pub fn register(hwnd: HWND, include_keyboard: bool) -> bool {
+    let mouse = RAWINPUTDEVICE {
         usUsagePage: 0x01,
-        usUsage: usage,
+        usUsage: 0x02,
         dwFlags: RIDEV_INPUTSINK,
         hwndTarget: hwnd,
     };
-    let rid = [dev(0x06), dev(0x02)]; // 键盘、鼠标
-    unsafe {
-        RegisterRawInputDevices(
-            rid.as_ptr(),
-            rid.len() as u32,
-            size_of::<RAWINPUTDEVICE>() as u32,
-        ) != 0
-    }
+    let mouse_ok =
+        unsafe { RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 };
+    let kb = if include_keyboard {
+        RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x06,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        }
+    } else {
+        RAWINPUTDEVICE {
+            usUsagePage: 0x01,
+            usUsage: 0x06,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: std::ptr::null_mut(),
+        }
+    };
+    let kb_ok = unsafe { RegisterRawInputDevices(&kb, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 };
+    mouse_ok && (kb_ok || !include_keyboard)
 }
 
 #[derive(Default)]
@@ -90,11 +101,31 @@ impl InputTracker {
         }
     }
 
+    pub fn on_hook_key(
+        &mut self,
+        vk: u8,
+        is_up: bool,
+        rec: &mut Recorder,
+        tz: &dyn TimeZone,
+        idle_secs: i64,
+    ) {
+        let now = crate::win::now_unix();
+        if !rec.is_recording() {
+            return;
+        }
+        rec.note_input(now, idle_secs);
+        self.handle_key(vk, is_up, rec, now, tz);
+    }
+
     fn on_key(&mut self, kb: RAWKEYBOARD, rec: &mut Recorder, now: i64, tz: &dyn TimeZone) {
         let Some(vk) = keys::normalize_vk(kb.VKey, kb.MakeCode, kb.Flags) else {
             return;
         };
-        if kb.Flags as u32 & RI_KEY_BREAK != 0 {
+        self.handle_key(vk, kb.Flags as u32 & RI_KEY_BREAK != 0, rec, now, tz);
+    }
+
+    fn handle_key(&mut self, vk: u8, is_up: bool, rec: &mut Recorder, now: i64, tz: &dyn TimeZone) {
+        if is_up {
             self.keys.release(vk);
             self.excluded_modifiers.release(vk);
             return;

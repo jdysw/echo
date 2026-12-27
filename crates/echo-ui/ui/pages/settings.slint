@@ -56,6 +56,8 @@ export global SettingsData {
     callback set-zone(index: int);
     in-out property <bool> allowlist;
     callback set-allowlist(enabled: bool);
+    in-out property <bool> keyboard-hook: true;
+    callback set-keyboard-hook(enabled: bool);
     in property <[ListedApp]> listed;
     callback add-listed(exe: string);
     callback remove-listed(exe: string);
@@ -423,6 +425,16 @@ export component SettingsPage {
                                 placeholder: SettingsData.idle-text;
                                 current-index <=> SettingsData.idle-index;
                                 selected(i) => { SettingsData.set-idle(i); }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "底层键盘钩子（捕获系统快捷键）";
+                            description: "使用低级键盘钩子统计 Win+D / Win+E / Win+V 等系统热键；若与反作弊游戏冲突可关闭以切回 Raw Input";
+                            Switch {
+                                accessible-name: "底层键盘钩子";
+                                checked <=> SettingsData.keyboard-hook;
+                                toggled(on) => { SettingsData.set-keyboard-hook(on); }
                             }
                         }
                         Divider { }

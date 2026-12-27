@@ -18,6 +18,7 @@ mod events;
 mod foreground;
 mod idle;
 mod input;
+mod kbd_hook;
 mod keys;
 mod maintenance;
 mod pipe;
@@ -282,6 +283,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         foreground::WM_APP_FOREGROUND => {
             with_daemon(Daemon::sync_foreground);
+            return 0;
+        }
+        kbd_hook::WM_APP_KEY => {
+            with_daemon(|d| {
+                let Daemon { input, rec, tz, .. } = d;
+                input.on_hook_key(
+                    wp as u8,
+                    lp != 0,
+                    rec,
+                    tz,
+                    i64::from(d.config.record.idle_secs()),
+                );
+            });
             return 0;
         }
         WM_TIMER => {

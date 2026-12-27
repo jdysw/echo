@@ -155,6 +155,9 @@ impl Daemon {
                 self.rec.push_event(SysEventKind::Unlock, now);
                 self.input.reset();
                 self.rec.set_locked(false, now);
+                if self.config.record.keyboard_hook {
+                    self.sync_keyboard_backend(true);
+                }
                 self.sync_foreground();
                 self.on_ritual_event(SessionEvent::Unlock);
                 self.run_reminders(now);
@@ -189,6 +192,9 @@ impl Daemon {
                 self.rec.push_event(SysEventKind::Wake, now);
                 self.input.reset();
                 self.rec.set_sleeping(false, now);
+                if self.config.record.keyboard_hook {
+                    self.sync_keyboard_backend(true);
+                }
                 self.sync_foreground();
                 // 唤醒后多半停在锁屏界面：那就等解锁时再判定早安，免得卡片藏在锁屏后面
                 if !self.rec.is_locked() {
@@ -243,6 +249,7 @@ impl Daemon {
             }
         };
         let filter_changed = !self.config.record.same_app_filter(&next.record);
+        let kbd_hook_changed = self.config.record.keyboard_hook != next.record.keyboard_hook;
         if self.config.record.shortcuts != next.record.shortcuts {
             self.rec.set_shortcuts(&next.record.shortcuts);
         }
@@ -251,6 +258,10 @@ impl Daemon {
                 .set_shortcut_capture_all(next.record.shortcut_capture_all);
         }
         self.config = next;
+        if kbd_hook_changed {
+            self.input.reset();
+            self.sync_keyboard_backend(false);
+        }
         let fixed = self.config.record.time_zone().fixed;
         if fixed != self.tz.fixed {
             self.rec.invalidate_time();

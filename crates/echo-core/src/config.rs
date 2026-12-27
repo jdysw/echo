@@ -339,6 +339,9 @@ pub struct Record {
     pub shortcuts: Vec<String>,
     /// 为 true 时统计所有含 Ctrl / Alt / Win 的合法组合键，不再受白名单限制。
     pub shortcut_capture_all: bool,
+    /// 为 true 时使用底层键盘钩子（WH_KEYBOARD_LL）捕获 Win+D / Win+E / Win+V 等系统快捷键；
+    /// 为 false 时切回纯 Raw Input。
+    pub keyboard_hook: bool,
     /// 两份名单独立保存。白名单为空时不记录任何应用。
     pub allowlist_enabled: bool,
     pub allowed_apps: Vec<String>,
@@ -354,6 +357,7 @@ impl Default for Record {
             excluded_apps: Vec::new(),
             shortcuts: crate::shortcuts::defaults(),
             shortcut_capture_all: false,
+            keyboard_hook: true,
             allowlist_enabled: false,
             allowed_apps: Vec::new(),
         }
