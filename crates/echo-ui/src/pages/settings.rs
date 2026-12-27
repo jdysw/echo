@@ -1043,6 +1043,7 @@ mod autostart {
     const VALUE_NAME: &str = "Echo";
     const TASK_TREE_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\EchoElevatedAutostart";
     const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_ACCESS_DENIED: u32 = 5;
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -1085,6 +1086,7 @@ mod autostart {
     }
 
     /// 普通权限读取 TaskCache 注册表项，毫秒级判断提权计划任务是否存在。
+    /// 提权任务的注册表子项对标准用户拒绝读取（返回 `ERROR_ACCESS_DENIED`），不存在时返回 `ERROR_FILE_NOT_FOUND`。
     pub fn is_elevated_enabled() -> bool {
         let key = wide(TASK_TREE_KEY);
         let mut hkey: HKEY = std::ptr::null_mut();
@@ -1095,7 +1097,7 @@ mod autostart {
             unsafe { RegCloseKey(hkey) };
             true
         } else {
-            false
+            status == ERROR_ACCESS_DENIED && protected_daemon_path().is_some_and(|p| p.exists())
         }
     }
 
