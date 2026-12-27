@@ -3,11 +3,16 @@
 //! 热路径（WM_INPUT）只做数组加法；跨分钟 / 小时 / 天时才把旧桶推进待落盘的 [`FlushBatch`]
 //! （它的 Vec 预留了容量，落盘后 `clear()` 保留容量，平时不分配）。
 
+use std::collections::{HashMap, HashSet};
+
 use echo_core::daytime::{self, DayStart, TimeZone};
 use echo_core::ipc::LiveDelta;
 use echo_core::model::{AppId, FlushBatch, InputCounts, InputMinute, KeyHourCount, ShortcutCount};
 
-use echo_core::shortcuts::Shortcut;
+use echo_core::shortcuts::{Shortcut, format_combo, is_capturable};
+
+/// 全组合键模式下单日最多追踪的独立组合数，防止异常输入导致内存和数据库膨胀。
+const MAX_CAPTURED_COMBOS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -31,6 +36,10 @@ pub struct Counts {
     keys: [u32; 256],
     hour: (i64, i64),
     shortcuts: Vec<(Shortcut, u32)>,
+    capture_all: bool,
+    captured_shortcuts: HashMap<(u8, u8), u32>,
+    /// 本逻辑日内已接受的独立组合键集合（跨落盘保留，仅换日/重置时清空，严格限制单日上限）。
+    captured_day_seen: HashSet<(u8, u8)>,
     day: (i64, i64),
     day_key: String,
     day_start: DayStart,
@@ -44,6 +53,9 @@ impl Counts {
             keys: [0; 256],
             hour: (0, 0),
             shortcuts: Vec::new(),
+            capture_all: false,
+            captured_shortcuts: HashMap::new(),
+            captured_day_seen: HashSet::new(),
             day: (0, 0),
             day_key: String::new(),
             day_start,
@@ -58,6 +70,24 @@ impl Counts {
             .filter_map(|name| Shortcut::parse(name))
             .map(|sc| (sc, 0))
             .collect();
+    }
+
+    /// 切换「全组合键 / 仅白名单」模式前，先把旧模式下的内存增量推进待落盘批次。
+    pub fn set_shortcut_capture_all(&mut self, out: &mut FlushBatch, enabled: bool) {
+        if self.capture_all != enabled {
+            self.roll_shortcuts(out);
+            self.capture_all = enabled;
+        }
+    }
+
+    fn ensure_day(&mut self, out: &mut FlushBatch, now: i64, tz: &dyn TimeZone) {
+        if !(self.day.0 <= now && now < self.day.1) {
+            self.roll_shortcuts(out);
+            self.captured_day_seen.clear();
+            let d = daytime::logical_day(now, self.day_start, tz);
+            self.day = daytime::day_range(d, self.day_start, tz);
+            self.day_key = daytime::day_key(d);
+        }
     }
 
     pub fn add_key(
@@ -76,19 +106,25 @@ impl Counts {
             self.hour = (s, s + 3600);
         }
         self.keys[vk as usize] += 1;
-        if mods != 0
-            && let Some(i) = self
+        if mods != 0 {
+            if self.capture_all {
+                if is_capturable(mods, vk) {
+                    self.ensure_day(out, now, tz);
+                    if self.captured_day_seen.contains(&(mods, vk))
+                        || (self.captured_day_seen.len() < MAX_CAPTURED_COMBOS
+                            && self.captured_day_seen.insert((mods, vk)))
+                    {
+                        *self.captured_shortcuts.entry((mods, vk)).or_insert(0) += 1;
+                    }
+                }
+            } else if let Some(i) = self
                 .shortcuts
                 .iter()
                 .position(|(sc, _)| sc.mods == mods && sc.vk == vk)
-        {
-            if !(self.day.0 <= now && now < self.day.1) {
-                self.roll_shortcuts(out);
-                let d = daytime::logical_day(now, self.day_start, tz);
-                self.day = daytime::day_range(d, self.day_start, tz);
-                self.day_key = daytime::day_key(d);
+            {
+                self.ensure_day(out, now, tz);
+                self.shortcuts[i].1 += 1;
             }
-            self.shortcuts[i].1 += 1;
         }
     }
 
@@ -163,6 +199,17 @@ impl Counts {
                 *c = 0;
             }
         }
+        for ((mods, vk), c) in self.captured_shortcuts.drain() {
+            if c > 0
+                && let Some(combo) = format_combo(mods, vk)
+            {
+                out.shortcuts.push(ShortcutCount {
+                    day: self.day_key.clone(),
+                    combo,
+                    count: c as i64,
+                });
+            }
+        }
     }
 
     /// 落盘前把所有桶推进 `out`（桶边界保留，下次继续累加，写入时 UPSERT 合并）。
@@ -176,6 +223,7 @@ impl Counts {
     pub fn set_day_start(&mut self, out: &mut FlushBatch, ds: DayStart) {
         if ds != self.day_start {
             self.roll_shortcuts(out);
+            self.captured_day_seen.clear();
             self.day = (0, 0);
             self.day_start = ds;
         }
@@ -185,6 +233,7 @@ impl Counts {
     pub fn invalidate_time(&mut self, out: &mut FlushBatch) {
         self.roll_keys(out);
         self.roll_shortcuts(out);
+        self.captured_day_seen.clear();
         self.hour = (0, 0);
         self.day = (0, 0);
     }
@@ -197,6 +246,8 @@ impl Counts {
         for (_, count) in &mut self.shortcuts {
             *count = 0;
         }
+        self.captured_shortcuts.clear();
+        self.captured_day_seen.clear();
     }
 
     /// 当前分钟桶属于哪个应用。
@@ -239,6 +290,15 @@ impl Counts {
                 combo: sc.name.clone(),
                 count: *c as i64,
             });
+        }
+        for (&(mods, vk), &c) in self.captured_shortcuts.iter().filter(|(_, c)| **c > 0) {
+            if let Some(combo) = format_combo(mods, vk) {
+                d.shortcuts.push(ShortcutCount {
+                    day: self.day_key.clone(),
+                    combo,
+                    count: c as i64,
+                });
+            }
         }
     }
 }
