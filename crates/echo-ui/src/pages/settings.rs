@@ -43,6 +43,9 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     data.set_version(env!("CARGO_PKG_VERSION").into());
     load_from_config(ui, ctx);
     refresh_autostart(ui);
+    if data.get_elevated_autostart() && data.get_elevated_autostart_stale() {
+        data.set_confirm_sync_elevated(true);
+    }
     crate::update::page::setup(ui, ctx);
 
     setup_developer(ui, ctx, &state);
@@ -1008,8 +1011,9 @@ fn run_elevated_autostart_op(
         }
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.global::<SettingsData>()
-                    .set_elevated_autostart_busy(false);
+                let d = ui.global::<SettingsData>();
+                d.set_elevated_autostart_busy(false);
+                d.set_confirm_sync_elevated(false);
                 refresh_autostart(&ui);
             }
         });

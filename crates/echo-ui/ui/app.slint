@@ -11,6 +11,7 @@ import { ScreenPage, ScreenData } from "pages/screen.slint";
 import { KeyboardPage, KeyboardData } from "pages/keyboard.slint";
 import { NotificationsPage, NotificationsData } from "pages/notifications.slint";
 import { SettingsPage, SettingsData } from "pages/settings.slint";
+import { ConfirmDialog } from "pages/settings-parts.slint";
 import { MigrationData } from "pages/migration.slint";
 export { MigrationData }
 export { MigrationMetric, MigrationEntry, ArchiveApp, ArchiveDay } from "pages/migration.slint";
@@ -265,6 +266,17 @@ export component AppWindow inherits Window {
     AchievementCelebration {
         width: root.width;
         height: root.height;
+    }
+    if SettingsData.confirm-sync-elevated: ConfirmDialog {
+        width: root.width;
+        height: root.height;
+        title: "同步更新管理员后台？";
+        message: "检测到 Program Files 中部署的管理员后台（EchoDaemon.exe）与当前版本不一致。\n\n是否立即同步更新？确认后将弹出一次系统 UAC 授权提示。";
+        confirm-text: SettingsData.elevated-autostart-busy ? "正在同步…" : "立即同步";
+        destructive: false;
+        busy: SettingsData.elevated-autostart-busy;
+        confirmed => { SettingsData.sync-elevated-autostart(); }
+        cancelled => { SettingsData.confirm-sync-elevated = false; }
     }
     TooltipLayer { }
 }
