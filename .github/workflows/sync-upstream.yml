@@ -1,0 +1,21 @@
+# 每天自动将 fork 的 main 分支同步到上游 Mystic-Stars/echo:main。
+# 注意：GitHub Actions 定时任务仅从默认分支（personal）调度，因此本文件放在 personal 分支。
+name: sync-upstream-main
+
+on:
+  schedule:
+    - cron: "0 2 * * *" # 每天北京时间 10:00
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 同步 main 分支至上游
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/merge-upstream" -f branch=main

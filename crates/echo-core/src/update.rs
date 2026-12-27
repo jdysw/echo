@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// 发布仓库（owner/name）。
-pub const REPO: &str = "Mystic-Stars/echo";
+pub const REPO: &str = "jdysw/echo";
 /// 最新正式版（GitHub 不把预发布版本当作 latest）。
-pub const LATEST_API: &str = "https://api.github.com/repos/Mystic-Stars/echo/releases/latest";
+pub const LATEST_API: &str = "https://api.github.com/repos/jdysw/echo/releases/latest";
 /// 发布页（「查看更新内容」）。
-pub const RELEASES_PAGE: &str = "https://github.com/Mystic-Stars/echo/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/jdysw/echo/releases";
+/// 上游原版项目仓库。
+pub const UPSTREAM_URL: &str = "https://github.com/Mystic-Stars/echo";
 /// 后台自动检查的最小间隔。
 pub const CHECK_INTERVAL_SECS: i64 = 20 * 3600;
 /// `<data_dir>\update.json`
@@ -138,10 +140,11 @@ struct GhAsset {
     digest: Option<String>,
 }
 
-/// 安装包的命名规则：`Echo-Setup-<版本>.exe`。
+/// 安装包/便携包的命名规则：`Echo-Setup-<版本>.exe` 或个人版 `Echo-personal-<版本>-x64.zip`。
 pub fn is_installer_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with("echo-setup-") && lower.ends_with(".exe")
+    (lower.starts_with("echo-setup-") && lower.ends_with(".exe"))
+        || (lower.starts_with("echo-personal-") && lower.ends_with(".zip"))
 }
 
 /// 解析 `releases/latest` 的响应。草稿、预发布、没有安装包的版本返回 `None`。

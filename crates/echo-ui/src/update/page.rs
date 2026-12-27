@@ -70,6 +70,12 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
         let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
     });
 
+    data.on_open_upstream_page(move || {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(update::UPSTREAM_URL)
+            .spawn();
+    });
+
     let weak = ui.as_weak();
     data.on_install_update(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -116,7 +122,7 @@ fn start_check(ui: &AppWindow, quiet: bool) {
                     Ok(Some(r)) => {
                         let msg = if echo_core::paths::is_scoop_install() {
                             format!(
-                                "Echo {} 已发布（当前 {}），请运行 scoop update echo 更新",
+                                "Echo {} 已发布（当前 {}），请运行 scoop update echo-personal 更新",
                                 r.version,
                                 env!("CARGO_PKG_VERSION"),
                             )
