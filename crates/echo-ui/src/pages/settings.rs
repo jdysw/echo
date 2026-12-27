@@ -53,10 +53,30 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     let weak = ui.as_weak();
     data.on_set_autostart(move |on| {
         let Some(ui) = weak.upgrade() else { return };
-        if let Err(e) = autostart::set(on) {
+        if !on && autostart::is_elevated_enabled() {
+            run_elevated_autostart_op(&ui, || autostart::disable_elevated(false));
+            return;
+        }
+        if let Err(e) = autostart::set_run_key(on) {
             echo_core::log_error!("设置开机启动失败：{e}");
         }
         refresh_autostart(&ui);
+    });
+
+    let weak = ui.as_weak();
+    data.on_set_elevated_autostart(move |on| {
+        let Some(ui) = weak.upgrade() else { return };
+        if on {
+            run_elevated_autostart_op(&ui, autostart::enable_elevated);
+        } else {
+            run_elevated_autostart_op(&ui, || autostart::disable_elevated(true));
+        }
+    });
+
+    let weak = ui.as_weak();
+    data.on_sync_elevated_autostart(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        run_elevated_autostart_op(&ui, autostart::enable_elevated);
     });
 
     let (weak, c) = (ui.as_weak(), ctx.clone());
@@ -756,27 +776,77 @@ fn delete_everything() -> Result<(), String> {
 
 fn refresh_autostart(ui: &AppWindow) {
     let data = ui.global::<SettingsData>();
-    data.set_autostart_available(autostart::daemon_path().is_some_and(|p| p.exists()));
-    data.set_autostart(autostart::is_enabled());
+    let available = autostart::daemon_path().is_some_and(|p| p.exists());
+    let elevated = autostart::is_elevated_enabled();
+    data.set_autostart_available(available);
+    data.set_autostart(autostart::is_run_key_enabled() || elevated);
+    data.set_elevated_autostart(elevated);
+    data.set_elevated_autostart_stale(elevated && autostart::is_elevated_stale());
+}
+
+fn run_elevated_autostart_op(
+    ui: &AppWindow,
+    op: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) {
+    let data = ui.global::<SettingsData>();
+    if data.get_elevated_autostart_busy() {
+        return;
+    }
+    data.set_elevated_autostart_busy(true);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        if let Err(e) = op() {
+            echo_core::log_error!("切换管理员开机启动失败：{e}");
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<SettingsData>()
+                    .set_elevated_autostart_busy(false);
+                refresh_autostart(&ui);
+            }
+        });
+    });
 }
 
 // ---------------------------------------------------------------- 通用：开机启动
 
-/// 开机启动：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的值 `Echo`，
-/// 值为带引号的 `EchoDaemon.exe` 完整路径（与安装脚本写入的格式一致）。
+/// 开机启动：
+/// - 普通模式：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的值 `Echo`；
+/// - 管理员模式：仅将 `EchoDaemon.exe` 部署到受保护的 `%ProgramFiles%\Echo\` 并注册计划任务
+///   `EchoElevatedAutostart`（`HighestAvailable`），主界面 `Echo.exe` 仍保持普通权限。
 mod autostart {
+    use std::ffi::c_void;
+    use std::fs;
     use std::io;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
 
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, WAIT_OBJECT_0};
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
+        RegDeleteKeyValueW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
     };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     use crate::window::wide;
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const VALUE_NAME: &str = "Echo";
+    const TASK_TREE_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\EchoElevatedAutostart";
     const ERROR_FILE_NOT_FOUND: u32 = 2;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
+    }
 
     /// 与 Echo.exe 同目录的 EchoDaemon.exe。
     pub fn daemon_path() -> Option<PathBuf> {
@@ -784,7 +854,13 @@ mod autostart {
         Some(exe.parent()?.join("EchoDaemon.exe"))
     }
 
-    pub fn is_enabled() -> bool {
+    /// 受保护目录中的提权后台路径：`%ProgramFiles%\Echo\EchoDaemon.exe`。
+    pub fn protected_daemon_path() -> Option<PathBuf> {
+        let pf = std::env::var_os("ProgramFiles")?;
+        Some(PathBuf::from(pf).join("Echo").join("EchoDaemon.exe"))
+    }
+
+    pub fn is_run_key_enabled() -> bool {
         let (key, name) = (wide(RUN_KEY), wide(VALUE_NAME));
         let mut size: u32 = 0;
         // SAFETY: 只查询是否存在和大小，不传缓冲区
@@ -802,7 +878,41 @@ mod autostart {
         status == 0
     }
 
-    pub fn set(on: bool) -> io::Result<()> {
+    /// 普通权限读取 TaskCache 注册表项，毫秒级判断提权计划任务是否存在。
+    pub fn is_elevated_enabled() -> bool {
+        let key = wide(TASK_TREE_KEY);
+        let mut hkey: HKEY = std::ptr::null_mut();
+        // SAFETY: 只读打开 HKLM 键，成功时立即关闭句柄。
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if status == 0 {
+            unsafe { RegCloseKey(hkey) };
+            true
+        } else {
+            false
+        }
+    }
+
+    fn sha256_file(path: &Path) -> Option<[u8; 32]> {
+        let data = fs::read(path).ok()?;
+        Some(Sha256::digest(&data).into())
+    }
+
+    /// 检查受保护目录中的 `EchoDaemon.exe` 是否与当前目录版本不一致（用于更新后提示同步）。
+    pub fn is_elevated_stale() -> bool {
+        let (Some(src), Some(dst)) = (daemon_path(), protected_daemon_path()) else {
+            return false;
+        };
+        let (Ok(sm), Ok(dm)) = (fs::metadata(&src), fs::metadata(&dst)) else {
+            return true;
+        };
+        if sm.len() != dm.len() {
+            return true;
+        }
+        sha256_file(&src) != sha256_file(&dst)
+    }
+
+    pub fn set_run_key(on: bool) -> io::Result<()> {
         let (key, name) = (wide(RUN_KEY), wide(VALUE_NAME));
         let status = if on {
             let path = daemon_path().filter(|p| p.exists()).ok_or_else(|| {
@@ -831,6 +941,112 @@ mod autostart {
         } else {
             Err(io::Error::from_raw_os_error(status as i32))
         }
+    }
+
+    fn current_user_sid() -> Option<String> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0
+            || token.is_null()
+        {
+            return None;
+        }
+        let mut len = 0u32;
+        unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len) };
+        if len == 0 {
+            unsafe { CloseHandle(token) };
+            return None;
+        }
+        let mut buf = vec![0usize; (len as usize).div_ceil(size_of::<usize>())];
+        let ok = unsafe {
+            GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len)
+        };
+        unsafe { CloseHandle(token) };
+        if ok == 0 {
+            return None;
+        }
+        let sid = unsafe { (*(buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+        if sid.is_null() {
+            return None;
+        }
+        let mut str_ptr: *mut u16 = std::ptr::null_mut();
+        if unsafe { ConvertSidToStringSidW(sid, &mut str_ptr) } == 0 || str_ptr.is_null() {
+            return None;
+        }
+        let s = unsafe {
+            let mut n = 0usize;
+            while *str_ptr.add(n) != 0 {
+                n += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(str_ptr, n));
+            LocalFree(str_ptr.cast());
+            s
+        };
+        (!s.is_empty()).then_some(s)
+    }
+
+    fn run_elevated_daemon(args: &str) -> io::Result<()> {
+        let daemon = daemon_path()
+            .filter(|p| p.exists())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "没有找到 EchoDaemon.exe"))?;
+        let verb = wide("runas");
+        let file = wide(&daemon.to_string_lossy());
+        let params = wide(args);
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        // SAFETY: 所有宽字符串指针在 ShellExecuteExW 返回前均保持有效。
+        if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if info.hProcess.is_null() {
+            return Err(io::Error::other("未能获取提权进程句柄"));
+        }
+        let wait = unsafe { WaitForSingleObject(info.hProcess, 30_000) };
+        let mut code = 1u32;
+        if wait == WAIT_OBJECT_0 {
+            unsafe { GetExitCodeProcess(info.hProcess, &mut code) };
+        }
+        unsafe { CloseHandle(info.hProcess) };
+        if wait == WAIT_OBJECT_0 && code == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "提权子命令执行失败（退出码 {code}）"
+            )))
+        }
+    }
+
+    pub fn enable_elevated() -> io::Result<()> {
+        let sid = current_user_sid().ok_or_else(|| io::Error::other("无法获取当前用户 SID"))?;
+        let ui_dir = std::env::current_exe()?
+            .parent()
+            .ok_or_else(|| io::Error::other("无法获取当前目录"))?
+            .to_path_buf();
+        let ui_raw = ui_dir.to_string_lossy();
+        let ui_clean = if ui_raw.len() > 3 {
+            ui_raw.trim_end_matches(['\\', '/'])
+        } else {
+            ui_raw.as_ref()
+        };
+        run_elevated_daemon(&format!(
+            "--install-elevated-autostart {sid} \"{ui_clean}\""
+        ))?;
+        let _ = set_run_key(false);
+        Ok(())
+    }
+
+    pub fn disable_elevated(keep_normal_autostart: bool) -> io::Result<()> {
+        let sid = current_user_sid().ok_or_else(|| io::Error::other("无法获取当前用户 SID"))?;
+        run_elevated_daemon(&format!("--remove-elevated-autostart {sid}"))?;
+        set_run_key(keep_normal_autostart)?;
+        if let Some(daemon) = daemon_path().filter(|p| p.exists()) {
+            let _ = Command::new(daemon).spawn();
+        }
+        Ok(())
     }
 }
 

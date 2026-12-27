@@ -82,7 +82,12 @@ export global SettingsData {
     // ---- 通用
     in-out property <bool> autostart;
     in property <bool> autostart-available: true;
+    in-out property <bool> elevated-autostart;
+    in property <bool> elevated-autostart-busy;
+    in property <bool> elevated-autostart-stale;
     callback set-autostart(on: bool);
+    callback set-elevated-autostart(on: bool);
+    callback sync-elevated-autostart();
 
     // ---- 更新
     in-out property <bool> auto-update: true;
@@ -206,9 +211,31 @@ export component SettingsPage {
                                 : "没有找到 EchoDaemon.exe，请使用安装版";
                             Switch {
                                 accessible-name: "开机启动";
-                                enabled: SettingsData.autostart-available;
+                                enabled: SettingsData.autostart-available && !SettingsData.elevated-autostart-busy;
                                 checked <=> SettingsData.autostart;
                                 toggled(on) => { SettingsData.set-autostart(on); }
+                            }
+                        }
+                        if SettingsData.autostart-available && SettingsData.autostart: Divider { }
+                        if SettingsData.autostart-available && SettingsData.autostart: SettingRow {
+                            title: "以管理员身份开机启动";
+                            description: SettingsData.elevated-autostart-stale
+                                ? "Program Files 中部署的管理员后台与当前版本不一致，请点击右侧同步更新。"
+                                : "仅将后台记录进程部署到 Program Files 并通过计划任务静默提权自启，主界面仍为普通权限。切换需一次 UAC 确认。";
+                            HorizontalLayout {
+                                spacing: Theme.space-8;
+                                cross-axis-alignment: center;
+                                if SettingsData.elevated-autostart && SettingsData.elevated-autostart-stale: Button {
+                                    text: "同步更新";
+                                    enabled: !SettingsData.elevated-autostart-busy;
+                                    clicked => { SettingsData.sync-elevated-autostart(); }
+                                }
+                                Switch {
+                                    accessible-name: "以管理员身份开机启动";
+                                    enabled: !SettingsData.elevated-autostart-busy;
+                                    checked <=> SettingsData.elevated-autostart;
+                                    toggled(on) => { SettingsData.set-elevated-autostart(on); }
+                                }
                             }
                         }
                         Divider { }

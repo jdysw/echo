@@ -4,8 +4,12 @@
 //! 「当前用户可访问 + Medium 完整性标签」，这样标准权限的 `Echo.exe` 和 `--quit` 仍能正常通信。
 
 use std::ffi::c_void;
+use std::fs;
 use std::io;
-use std::path::Path;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{FALSE, HANDLE, HWND, LocalFree};
 use windows_sys::Win32::Security::{
@@ -21,6 +25,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use crate::win::{OwnedHandle, from_wide, wide};
 
 const SDDL_REVISION_1: u32 = 1;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const ELEVATED_TASK_NAME: &str = "EchoElevatedAutostart";
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
@@ -219,6 +225,174 @@ pub fn spawn_ui(exe: &Path, args: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
+/// 仅管理员可写的受保护后台路径：`%ProgramFiles%\Echo\EchoDaemon.exe`。
+pub fn protected_daemon_path() -> Option<PathBuf> {
+    let pf = std::env::var_os("ProgramFiles")?;
+    Some(PathBuf::from(pf).join("Echo").join("EchoDaemon.exe"))
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 构造 Windows 计划任务 XML：仅当前用户登录时以最高权限启动，不因电池或 72 小时限制中止。
+pub fn build_task_xml(sid: &str, daemon_exe: &Path, ui_dir: &Path) -> String {
+    let sid_esc = xml_escape(sid);
+    let exe_esc = xml_escape(&daemon_exe.to_string_lossy());
+    let ui_raw = ui_dir.to_string_lossy();
+    let ui_clean = if ui_raw.len() > 3 {
+        ui_raw.trim_end_matches(['\\', '/'])
+    } else {
+        ui_raw.as_ref()
+    };
+    let args_esc = xml_escape(&format!("--ui-dir \"{ui_clean}\""));
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+  <Triggers>\r\n\
+    <LogonTrigger>\r\n\
+      <Enabled>true</Enabled>\r\n\
+      <UserId>{sid_esc}</UserId>\r\n\
+    </LogonTrigger>\r\n\
+  </Triggers>\r\n\
+  <Principals>\r\n\
+    <Principal id=\"Author\">\r\n\
+      <UserId>{sid_esc}</UserId>\r\n\
+      <LogonType>InteractiveToken</LogonType>\r\n\
+      <RunLevel>HighestAvailable</RunLevel>\r\n\
+    </Principal>\r\n\
+  </Principals>\r\n\
+  <Settings>\r\n\
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n\
+    <AllowHardTerminate>false</AllowHardTerminate>\r\n\
+    <StartWhenAvailable>true</StartWhenAvailable>\r\n\
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n\
+    <Enabled>true</Enabled>\r\n\
+  </Settings>\r\n\
+  <Actions Context=\"Author\">\r\n\
+    <Exec>\r\n\
+      <Command>{exe_esc}</Command>\r\n\
+      <Arguments>{args_esc}</Arguments>\r\n\
+    </Exec>\r\n\
+  </Actions>\r\n\
+</Task>\r\n"
+    )
+}
+
+fn retry_io<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut last_err = None;
+    for _ in 0..15 {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("操作重试失败")))
+}
+
+/// 部署受保护目录的 `EchoDaemon.exe` 并注册提权登录计划任务，然后立即启动该提权后台。
+pub fn install_elevated_autostart(sid: &str, ui_dir: &Path) -> Result<(), String> {
+    if !is_elevated() || current_user_sid().as_deref() != Some(sid) {
+        return Err("需要以当前用户的管理员身份执行".into());
+    }
+    if !ui_dir.join("Echo.exe").exists() {
+        return Err("未在指定目录找到 Echo.exe".into());
+    }
+    let src = std::env::current_exe().map_err(|e| format!("读取当前程序路径失败：{e}"))?;
+    let dst = protected_daemon_path().ok_or("无法定位 ProgramFiles 目录")?;
+    let dst_dir = dst.parent().ok_or("目标路径无效")?;
+
+    // 先让正在运行的后台优雅退出，释放受保护目录文件锁
+    if crate::client::quit_running() != 0 {
+        return Err("等待原后台进程退出超时".into());
+    }
+
+    fs::create_dir_all(dst_dir).map_err(|e| format!("创建受保护目录失败：{e}"))?;
+    let same_file = fs::canonicalize(&src)
+        .ok()
+        .zip(fs::canonicalize(&dst).ok())
+        .is_some_and(|(a, b)| a == b);
+    if !same_file {
+        retry_io(|| fs::copy(&src, &dst)).map_err(|e| format!("复制 EchoDaemon.exe 失败：{e}"))?;
+    }
+
+    let xml = build_task_xml(sid, &dst, ui_dir);
+    let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
+    bytes.extend_from_slice(&0xFEFFu16.to_le_bytes());
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let tmp_xml = std::env::temp_dir().join(format!("echo-task-{}.xml", std::process::id()));
+    fs::write(&tmp_xml, &bytes).map_err(|e| format!("写入计划任务 XML 失败：{e}"))?;
+
+    let status = Command::new("schtasks.exe")
+        .args(["/Create", "/TN", ELEVATED_TASK_NAME, "/XML"])
+        .arg(&tmp_xml)
+        .arg("/F")
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let _ = fs::remove_file(&tmp_xml);
+
+    let ok = status.map_err(|e| format!("调用 schtasks.exe 失败：{e}"))?;
+    if !ok.success() {
+        return Err(format!("创建计划任务失败（退出码 {:?}）", ok.code()));
+    }
+
+    // 立即从受保护目录拉起新的提权后台，无需等待重启
+    Command::new(&dst)
+        .arg("--ui-dir")
+        .arg(ui_dir)
+        .spawn()
+        .map_err(|e| format!("启动提权后台失败：{e}"))?;
+    Ok(())
+}
+
+/// 删除提权登录计划任务并清理受保护目录中的 `EchoDaemon.exe`。
+pub fn remove_elevated_autostart(sid: &str) -> Result<(), String> {
+    if !is_elevated() || current_user_sid().as_deref() != Some(sid) {
+        return Err("需要以当前用户的管理员身份执行".into());
+    }
+    let output = Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", ELEVATED_TASK_NAME, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("调用 schtasks.exe 失败：{e}"))?;
+    // 退出码 1 且任务已不存在时仍继续清理文件
+    if !output.status.success() {
+        echo_core::log_warn!(
+            "删除计划任务返回非零退出码：{:?}（若任务已不存在可忽略）",
+            output.status.code()
+        );
+    }
+
+    if let Some(dst) = protected_daemon_path()
+        && dst.exists()
+    {
+        let _ = crate::client::quit_running();
+        let _ = retry_io(|| fs::remove_file(&dst));
+        if let Some(dir) = dst.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +403,22 @@ mod tests {
         assert!(sid.starts_with("S-1-"));
         let sa = SecurityAttrs::current_user_medium().expect("能生成跨完整性安全描述符");
         assert!(!sa.as_ptr().is_null());
+    }
+
+    #[test]
+    fn task_xml_sets_highest_level_battery_and_escapes_paths() {
+        let xml = build_task_xml(
+            "S-1-5-21-1000",
+            Path::new(r"C:\Program Files\Echo\EchoDaemon.exe"),
+            Path::new(r"D:\Scoop\apps\echo\current\"),
+        );
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains(r"<Command>C:\Program Files\Echo\EchoDaemon.exe</Command>"));
+        assert!(
+            xml.contains(r"<Arguments>--ui-dir &quot;D:\Scoop\apps\echo\current&quot;</Arguments>")
+        );
     }
 }

@@ -73,12 +73,50 @@ fn with_daemon<R>(f: impl FnOnce(&mut Daemon) -> R) -> Option<R> {
 }
 
 fn main() {
+    win::harden_dll_search();
     if let Ok(dir) = paths::logs_dir() {
         echo_core::log::init(&dir, "daemon");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a.eq_ignore_ascii_case("--ui-dir"))
+        && let Some(dir) = args.get(i + 1)
+    {
+        win::set_ui_dir(std::path::PathBuf::from(dir));
+    }
     if args.iter().any(|a| a.eq_ignore_ascii_case("--quit")) {
         std::process::exit(client::quit_running());
+    }
+    if let Some(i) = args
+        .iter()
+        .position(|a| a.eq_ignore_ascii_case("--install-elevated-autostart"))
+    {
+        let (Some(sid), Some(ui_dir)) = (args.get(i + 1), args.get(i + 2)) else {
+            echo_core::log_warn!("--install-elevated-autostart 缺少参数");
+            std::process::exit(1);
+        };
+        match security::install_elevated_autostart(sid, std::path::Path::new(ui_dir)) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                echo_core::log_error!("安装管理员开机自启失败：{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if let Some(i) = args
+        .iter()
+        .position(|a| a.eq_ignore_ascii_case("--remove-elevated-autostart"))
+    {
+        let Some(sid) = args.get(i + 1) else {
+            echo_core::log_warn!("--remove-elevated-autostart 缺少参数");
+            std::process::exit(1);
+        };
+        match security::remove_elevated_autostart(sid) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                echo_core::log_error!("移除管理员开机自启失败：{e}");
+                std::process::exit(1);
+            }
+        }
     }
     if let Some(i) = args
         .iter()
