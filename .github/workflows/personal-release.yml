@@ -51,6 +51,7 @@ jobs:
           $exists = $false
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
+          $global:LASTEXITCODE = 0
 
           $shouldRun = (-not $exists) -or $force
           "version=$ver" >> $env:GITHUB_OUTPUT
