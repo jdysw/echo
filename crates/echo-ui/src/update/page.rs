@@ -37,13 +37,18 @@ fn mb(bytes: u64) -> String {
 
 pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     let data = ui.global::<SettingsData>();
+    let scoop = echo_core::paths::is_scoop_install();
+    data.set_scoop_managed(scoop);
     {
         let u = &ctx.config().update;
-        data.set_auto_update(u.auto_check && u.auto_install);
+        data.set_auto_update(!scoop && u.auto_check && u.auto_install);
     }
 
     let c = ctx.clone();
     data.on_set_auto_update(move |on| {
+        if scoop {
+            return;
+        }
         c.update_config(|cfg| {
             cfg.update.auto_check = on;
             cfg.update.auto_install = on;
@@ -86,7 +91,7 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    if auto && (seen_newer || state.due(now)) {
+    if !scoop && auto && (seen_newer || state.due(now)) {
         start_check(ui, true);
     }
 }
@@ -109,16 +114,21 @@ fn start_check(ui: &AppWindow, quiet: bool) {
                 let Some(ui) = weak.upgrade() else { return };
                 match result {
                     Ok(Some(r)) => {
-                        set(
-                            &ui,
-                            AVAILABLE,
+                        let msg = if echo_core::paths::is_scoop_install() {
+                            format!(
+                                "Echo {} 已发布（当前 {}），请运行 scoop update echo 更新",
+                                r.version,
+                                env!("CARGO_PKG_VERSION"),
+                            )
+                        } else {
                             format!(
                                 "Echo {} 已发布（当前 {}），安装包 {}",
                                 r.version,
                                 env!("CARGO_PKG_VERSION"),
                                 mb(r.size)
-                            ),
-                        );
+                            )
+                        };
+                        set(&ui, AVAILABLE, msg);
                         FOUND.with(|f| *f.borrow_mut() = Some(r));
                     }
                     Ok(None) if !quiet => set(&ui, LATEST, "已是最新版本"),

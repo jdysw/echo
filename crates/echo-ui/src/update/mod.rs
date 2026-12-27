@@ -23,8 +23,11 @@ pub const ARG: &str = "--update-check";
 /// 安装包体积上限（防止异常响应把磁盘写满）。
 const MAX_INSTALLER: u64 = 200 * 1024 * 1024;
 
-/// 是否安装版（Inno Setup 会在安装目录放卸载程序）。
+/// 是否安装版（Inno Setup 会在安装目录放卸载程序；Scoop 安装由 Scoop 自身管理更新）。
 pub fn is_installed() -> bool {
+    if echo_core::paths::is_scoop_install() {
+        return false;
+    }
     std::env::current_exe()
         .ok()
         .and_then(|p| Some(p.parent()?.join("unins000.exe")))
@@ -139,6 +142,9 @@ pub fn run_if_requested() -> Option<i32> {
 }
 
 fn run_background() -> i32 {
+    if echo_core::paths::is_scoop_install() {
+        return 0;
+    }
     // 同一时间只跑一个
     let Some(_guard) = crate::single_instance::acquire_named(r"Local\Echo.Updater") else {
         return 0;

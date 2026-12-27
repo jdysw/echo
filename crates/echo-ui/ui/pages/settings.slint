@@ -103,6 +103,7 @@ export global SettingsData {
     callback sync-elevated-autostart();
 
     // ---- 更新
+    in property <bool> scoop-managed;
     in-out property <bool> auto-update: true;
     callback set-auto-update(on: bool);
     /// 0 未检查 / 1 检查中 / 2 已是最新 / 3 有新版本 / 4 下载中 / 5 正在启动安装 / 6 出错
@@ -351,9 +352,12 @@ export component SettingsPage {
                         Divider { }
                         SettingRow {
                             title: "自动更新";
-                            description: "每天检查一次新版本，在你没打开 Echo 窗口时于后台安装";
+                            description: SettingsData.scoop-managed
+                                ? "当前通过 Scoop 安装，请使用 scoop update echo 更新"
+                                : "每天检查一次新版本，在你没打开 Echo 窗口时于后台安装";
                             Switch {
                                 accessible-name: "自动更新";
+                                enabled: !SettingsData.scoop-managed;
                                 checked <=> SettingsData.auto-update;
                                 toggled(on) => { SettingsData.set-auto-update(on); }
                             }

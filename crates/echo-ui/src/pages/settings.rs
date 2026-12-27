@@ -1049,10 +1049,15 @@ mod autostart {
         fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
     }
 
-    /// 与 Echo.exe 同目录的 EchoDaemon.exe。
-    pub fn daemon_path() -> Option<PathBuf> {
+    /// 当前安装目录：在 Scoop 环境下规范化为 `...\current`，避免 `scoop update` 后自启失效。
+    pub fn install_dir() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.join("EchoDaemon.exe"))
+        Some(echo_core::paths::stable_install_dir(exe.parent()?))
+    }
+
+    /// 与 Echo.exe 同目录的 EchoDaemon.exe（Scoop 环境下使用 `current\EchoDaemon.exe`）。
+    pub fn daemon_path() -> Option<PathBuf> {
+        Some(install_dir()?.join("EchoDaemon.exe"))
     }
 
     /// 受保护目录中的提权后台路径：`%ProgramFiles%\Echo\EchoDaemon.exe`。
@@ -1223,10 +1228,7 @@ mod autostart {
 
     pub fn enable_elevated() -> io::Result<()> {
         let sid = current_user_sid().ok_or_else(|| io::Error::other("无法获取当前用户 SID"))?;
-        let ui_dir = std::env::current_exe()?
-            .parent()
-            .ok_or_else(|| io::Error::other("无法获取当前目录"))?
-            .to_path_buf();
+        let ui_dir = install_dir().ok_or_else(|| io::Error::other("无法获取当前目录"))?;
         let ui_raw = ui_dir.to_string_lossy();
         let ui_clean = if ui_raw.len() > 3 {
             ui_raw.trim_end_matches(['\\', '/'])
