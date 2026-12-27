@@ -1,0 +1,164 @@
+# 个人分支自动发版：修改根 Cargo.toml 的 version 并推送到 personal 分支后自动触发。
+#
+# - 若 v<version> Release 已存在，自动跳过（避免重复发版）；
+# - 构建 Echo.exe 与 EchoDaemon.exe，打包 zip 并生成 SHA256SUMS.txt；
+# - 优先使用 docs/CHANGELOG-<version>.md 作为更新日志，否则按 Conventional Commits 自动分类生成中文日志；
+# - 使用默认 GITHUB_TOKEN 创建 Release，不会递归触发上游 release.yml。
+name: personal-release
+
+on:
+  push:
+    branches: ["personal"]
+    paths:
+      - "Cargo.toml"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "若同名 Release 已存在，是否删除重建"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: personal-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 检查版本号与是否需要发版
+        id: ver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if (-not $ver) { throw "未在 Cargo.toml 中找到 version" }
+          $tag = "v$ver"
+          $force = "${{ inputs.force }}" -eq "true"
+          $exists = $false
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          $shouldRun = (-not $exists) -or $force
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "exists=$($exists.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          "should_run=$($shouldRun.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "version=$ver tag=$tag exists=$exists should_run=$shouldRun"
+
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.ver.outputs.should_run == 'true'
+        with:
+          toolchain: "1.94"
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.ver.outputs.should_run == 'true'
+        with:
+          key: personal-release
+
+      - name: 编译 Release 产物
+        if: steps.ver.outputs.should_run == 'true'
+        shell: pwsh
+        run: cargo build --release --locked -p echo-ui -p echo-daemon
+
+      - name: 打包与计算 SHA-256
+        if: steps.ver.outputs.should_run == 'true'
+        id: pkg
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.ver.outputs.version }}'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $zipName = "Echo-personal-$ver-x64.zip"
+          $zipPath = "dist/$zipName"
+          Compress-Archive -Path `
+            'target/release/Echo.exe', `
+            'target/release/EchoDaemon.exe', `
+            'installer/THIRD-PARTY-NOTICES.txt' `
+            -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zipName" | Out-File -Encoding ascii dist/SHA256SUMS.txt
+          "zip=$zipPath" >> $env:GITHUB_OUTPUT
+
+      - name: 生成更新日志
+        if: steps.ver.outputs.should_run == 'true'
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.ver.outputs.version }}'
+          $tag = '${{ steps.ver.outputs.tag }}'
+          $custom = "docs/CHANGELOG-$ver.md"
+          if (Test-Path $custom) {
+            Copy-Item $custom dist/RELEASE_NOTES.md -Force
+            return
+          }
+
+          $prev = (git tag --sort=-creatordate | Where-Object { $_ -ne $tag } | Select-Object -First 1)
+          $range = if ($prev) { "$prev..HEAD" } else { "HEAD~20..HEAD" }
+          $commits = @(git log $range --no-merges --pretty=format:"%s (%h)")
+
+          $feats = [System.Collections.Generic.List[string]]::new()
+          $fixes = [System.Collections.Generic.List[string]]::new()
+          $others = [System.Collections.Generic.List[string]]::new()
+
+          foreach ($line in $commits) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -match '^feat(\([^)]+\))?:\s*(.+)$') {
+              $feats.Add("- $($Matches[2])")
+            } elseif ($line -match '^fix(\([^)]+\))?:\s*(.+)$') {
+              $fixes.Add("- $($Matches[2])")
+            } else {
+              $others.Add("- $line")
+            }
+          }
+
+          $out = [System.Collections.Generic.List[string]]::new()
+          $out.Add("## Echo $ver")
+          $out.Add("")
+          if ($feats.Count -gt 0) {
+            $out.Add("### 新功能")
+            foreach ($x in $feats) { $out.Add($x) }
+            $out.Add("")
+          }
+          if ($fixes.Count -gt 0) {
+            $out.Add("### 修复")
+            foreach ($x in $fixes) { $out.Add($x) }
+            $out.Add("")
+          }
+          if ($others.Count -gt 0) {
+            $out.Add("### 其他变更")
+            foreach ($x in $others) { $out.Add($x) }
+            $out.Add("")
+          }
+          if ($prev) {
+            $out.Add("**完整变更**：https://github.com/${{ github.repository }}/compare/$prev...$tag")
+          }
+          $out -join "`n" | Set-Content -Path dist/RELEASE_NOTES.md -Encoding UTF8
+
+      - name: 创建 GitHub Release
+        if: steps.ver.outputs.should_run == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ steps.ver.outputs.tag }}'
+          if ('${{ steps.ver.outputs.exists }}' -eq 'true') {
+            gh release delete $tag --cleanup-tag --yes
+          }
+          gh release create $tag `
+            '${{ steps.pkg.outputs.zip }}' `
+            'dist/SHA256SUMS.txt' `
+            --target personal `
+            --title "Echo $tag" `
+            --notes-file dist/RELEASE_NOTES.md
