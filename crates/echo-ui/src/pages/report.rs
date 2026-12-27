@@ -194,6 +194,13 @@ impl ReportState {
         let d = ui.global::<ReportData>();
         let p = self.period.get();
         let loaded = out.loaded;
+        d.set_website(
+            loaded
+                .as_ref()
+                .map(|l| l.website.as_str())
+                .unwrap_or_default()
+                .into(),
+        );
         if let Some(l) = &loaded {
             self.since.set(l.since);
         }

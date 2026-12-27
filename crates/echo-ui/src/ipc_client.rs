@@ -56,6 +56,7 @@ pub fn live_snapshot<'a>(
                         db.app(id).ok().flatten().is_some_and(|app| !app.excluded)
                     })
                 };
+                d.web.retain(|w| visible(w.app_id));
                 d.focus.retain(|f| visible(f.app_id));
                 d.input.retain(|m| visible(m.app_id));
             }

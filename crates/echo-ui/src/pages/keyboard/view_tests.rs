@@ -191,6 +191,7 @@ fn live_delta_is_merged() {
     let tz = FixedOffset(0);
     let mut s = summary(&[(0x41, 10)]);
     let d = LiveDelta {
+        web: vec![],
         now: 50_000,
         paused: false,
         current_app: None,

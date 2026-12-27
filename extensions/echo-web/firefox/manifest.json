@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Echo 网站统计",
+  "version": "0.1.0",
+  "description": "仅向本机 Echo 发送前台普通窗口的活动网站域名。",
+  "permissions": [
+    "tabs",
+    "nativeMessaging",
+    "alarms"
+  ],
+  "incognito": "not_allowed",
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "web@echo.jdysw",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  }
+}

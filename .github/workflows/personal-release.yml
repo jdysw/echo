@@ -1,7 +1,7 @@
 # 个人分支自动发版：修改根 Cargo.toml 的 version 并推送到 personal 分支后自动触发。
 #
 # - 若 v<version> Release 已存在，自动跳过（避免重复发版）；
-# - 构建 Echo.exe 与 EchoDaemon.exe，打包 zip 并生成 SHA256SUMS.txt；
+# - 构建界面、后台和浏览器宿主，连同扩展打包 zip 并生成 SHA256SUMS.txt；
 # - 优先使用 docs/CHANGELOG-<version>.md 作为更新日志，否则按 Conventional Commits 自动分类生成中文日志；
 # - 使用默认 GITHUB_TOKEN 创建 Release，不会递归触发上游 release.yml。
 name: personal-release
@@ -70,6 +70,10 @@ jobs:
         with:
           key: personal-release
 
+      - name: 检查网站统计扩展
+        if: steps.ver.outputs.should_run == 'true'
+        run: node --test scripts/test-web.mjs
+
       - name: 编译 Release 产物
         if: steps.ver.outputs.should_run == 'true'
         shell: pwsh
@@ -84,7 +88,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $zipName = "Echo-personal-$ver-x64.zip"
           $zipPath = "dist/$zipName"
+          Copy-Item -LiteralPath extensions/echo-web -Destination dist/echo-web -Recurse
+          Copy-Item -LiteralPath dist/echo-web/chromium/background.js,dist/echo-web/chromium/LICENSE -Destination dist/echo-web/firefox
           Compress-Archive -Path `
+            'target/release/EchoBrowserHost.exe', `
+            'dist/echo-web', `
             'target/release/Echo.exe', `
             'target/release/EchoDaemon.exe', `
             'installer/THIRD-PARTY-NOTICES.txt' `

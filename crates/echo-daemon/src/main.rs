@@ -30,6 +30,7 @@ mod security;
 mod toast;
 mod tray;
 mod tz;
+mod web_clock;
 mod win;
 
 use std::cell::RefCell;

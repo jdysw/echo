@@ -8,7 +8,7 @@ import { ScreenData } from "screen-data.slint";
 import {
     ScreenHeaderControls, ScreenSummary, ScreenMainChart, ScreenAppTable, ScreenReports
 } from "screen-parts.slint";
-import { ScreenAppDetail } from "screen-detail.slint";
+import { ScreenAppDetail, WebsiteTable } from "screen-detail.slint";
 import { ArchiveData, ArchivePanel } from "archive.slint";
 
 export { ScreenData }
@@ -47,6 +47,7 @@ export component ScreenPage {
         if root.show-list && ScreenData.has-data: ScreenMainChart {
             grow: root.grow;
         }
+        if root.show-list && ScreenData.sites.length > 0: WebsiteTable { }
         if root.show-list && ScreenData.has-data: ScreenAppTable {
             viewport-top: -scroll.scroll-y - self.y;
             viewport-height: scroll.visible-height;

@@ -198,6 +198,7 @@ impl Db {
         conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         let mut db = Db { conn };
         db.migrate()?;
+        crate::web::migrate(&mut db.conn)?;
         Ok(db)
     }
 
@@ -391,6 +392,7 @@ impl Db {
         }
         let tx = self.conn.transaction()?;
         write_focus(&tx, batch)?;
+        crate::web::write(&tx, &batch.web)?;
         write_presence(&tx, batch)?;
         {
             let mut stmt = tx.prepare_cached(

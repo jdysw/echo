@@ -46,7 +46,7 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-$exes = @('EchoDaemon.exe', 'Echo.exe') | ForEach-Object { Join-Path $root "target\release\$_" }
+$exes = @('EchoDaemon.exe', 'Echo.exe', 'EchoBrowserHost.exe') | ForEach-Object { Join-Path $root "target\release\$_" }
 foreach ($exe in $exes) {
     if (-not (Test-Path $exe)) {
         Write-Host "错误：构建产物不存在：$exe" -ForegroundColor Red

@@ -13,6 +13,8 @@ use super::period::ReportPeriod;
 use super::view::{self, Card, Inputs};
 
 pub struct Loaded {
+    /// 仅供本机界面展示，不传入图片渲染模型。
+    pub website: String,
     pub cards: Vec<Card>,
     /// 长图版（没有数据时为 `None`）
     pub long: Option<Long>,
@@ -48,6 +50,7 @@ pub fn load(
     let has_data = view::has_data(&r);
     if !has_data {
         return Ok(Loaded {
+            website: String::new(),
             cards: Vec::new(),
             long: None,
             icons: Vec::new(),
@@ -79,7 +82,23 @@ pub fn load(
             icons.push((a.app_id, png));
         }
     }
+    let mut sites = std::collections::BTreeMap::new();
+    for (_, site, seconds) in echo_core::web::usage(conn, r.range).unwrap_or_default() {
+        *sites.entry(site).or_insert(0i64) += seconds;
+    }
+    let website = sites
+        .into_iter()
+        .max_by_key(|(_, seconds)| *seconds)
+        .map(|(site, seconds)| {
+            format!(
+                "{} · {}",
+                site,
+                echo_core::convert::format_duration(seconds)
+            )
+        })
+        .unwrap_or_default();
     Ok(Loaded {
+        website,
         cards,
         long: Some(long),
         icons,

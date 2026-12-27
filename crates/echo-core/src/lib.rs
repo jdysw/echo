@@ -24,6 +24,7 @@ pub mod report;
 pub mod shortcuts;
 pub mod stats;
 pub mod update;
+pub mod web;
 
 #[cfg(test)]
 pub(crate) mod testutil;

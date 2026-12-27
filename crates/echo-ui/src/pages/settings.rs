@@ -203,6 +203,14 @@ fn load_from_config(ui: &AppWindow, ctx: &AppCtx) {
     data.set_theme_index(theme::theme_mode_index(cfg.appearance.theme));
     data.set_font_size_index(cfg.appearance.font_size.index() as i32);
     let r = &cfg.record;
+    data.set_web_enabled(r.web_enabled);
+    data.set_web_subdomains(r.web_subdomains);
+    data.set_blocked_sites(ModelRc::new(VecModel::from(
+        r.excluded_sites
+            .iter()
+            .map(|d| SharedString::from(d.as_str()))
+            .collect::<Vec<_>>(),
+    )));
     data.set_allowlist(r.allowlist_enabled);
     data.set_keyboard_hook(r.keyboard_hook);
     let zones = zone_options(r.time_zone().fixed.map(|offset| offset.0 / 60));
@@ -429,6 +437,94 @@ fn setup_appearance(ui: &AppWindow, ctx: &Rc<AppCtx>) {
 
 fn setup_record(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     let data = ui.global::<SettingsData>();
+    let (weak, c) = (ui.as_weak(), ctx.clone());
+    data.on_set_web(move |on| {
+        let Some(ui) = weak.upgrade() else { return };
+        save_record(&ui, &c, |r| r.web_enabled = on);
+        ui.global::<SettingsData>()
+            .set_web_status("请在扩展启动后刷新连接状态".into());
+    });
+    let (weak, c) = (ui.as_weak(), ctx.clone());
+    data.on_set_subdomains(move |on| {
+        let Some(ui) = weak.upgrade() else { return };
+        save_record(&ui, &c, |r| r.web_subdomains = on);
+    });
+    let (weak, c) = (ui.as_weak(), ctx.clone());
+    data.on_edit_site(move |name, add| {
+        let Some(ui) = weak.upgrade() else { return };
+        let d = ui.global::<SettingsData>();
+        let Some(site) = echo_core::web::hostname(name.trim()) else {
+            d.set_web_result(
+                "请输入域名，如 example.com，不含协议或路径。国际化域名请用 Punycode。".into(),
+            );
+            return;
+        };
+        save_record(&ui, &c, |r| {
+            r.excluded_sites.retain(|s| !s.eq_ignore_ascii_case(&site));
+            if add {
+                r.excluded_sites.push(site);
+            }
+        });
+        d.set_site_input("".into());
+        d.set_web_result("".into());
+    });
+    let (weak, c) = (ui.as_weak(), ctx.clone());
+    data.on_clear_web(move |name| {
+        let Some(ui) = weak.upgrade() else { return };
+        let d = ui.global::<SettingsData>();
+        let domain = if name.is_empty() {
+            None
+        } else if let Some(site) = echo_core::web::hostname(name.trim()) {
+            Some(site)
+        } else {
+            d.set_web_result("域名无效，未清除记录".into());
+            return;
+        };
+        let weak = ui.as_weak();
+        c.pipe.enqueue(move |pipe| {
+            let ok = matches!(
+                request(
+                    pipe,
+                    &Request::ClearWeb { domain },
+                    std::time::Duration::from_secs(5)
+                ),
+                Ok(Response::Ok)
+            );
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let d = ui.global::<SettingsData>();
+                d.set_web_result(
+                    if ok {
+                        "已清除对应的网站记录"
+                    } else {
+                        "无法确认清除结果，请检查后台状态"
+                    }
+                    .into(),
+                );
+            });
+        });
+    });
+    let (weak, c) = (ui.as_weak(), ctx.clone());
+    data.on_export_web(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(Some(dir)) = choose(crate::window::hwnd(), Pick::Folder) else {
+            return;
+        };
+        let weak = ui.as_weak();
+        c.pipe.enqueue(move |_| {
+            let path = dir.join(format!("Echo-web-{}.csv", now_unix()));
+            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                let db = Db::open_readonly(&echo_core::paths::db_path()?)?;
+                echo_core::web::export(db.conn(), std::fs::File::create_new(&path)?)
+            })();
+            let msg = match result {
+                Ok(()) => format!("已导出到 {}", path.display()),
+                Err(e) => format!("导出失败，{e}"),
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.global::<SettingsData>().set_web_result(msg.into())
+            });
+        });
+    });
 
     let zones = zone_options(
         ctx.config()
@@ -708,11 +804,17 @@ fn apply_status(ui: &AppWindow, result: std::io::Result<Response>, tz: &dyn Time
     let data = ui.global::<SettingsData>();
     match result {
         Ok(Response::Status(s)) => {
+            data.set_web_status(if s.browsers.is_empty() {
+                "尚未收到扩展心跳".into()
+            } else {
+                format!("最近 35 秒已连接 · {}", s.browsers.join("、")).into()
+            });
             data.set_daemon_running(true);
             data.set_paused(s.paused_until.is_some());
             data.set_pause_status(pause_status_text(s.paused_until, s.now, tz).into());
         }
         result => {
+            data.set_web_status("未连接到后台".into());
             data.set_daemon_running(false);
             data.set_paused(false);
             let message = match result {
