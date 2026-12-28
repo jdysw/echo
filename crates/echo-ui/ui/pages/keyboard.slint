@@ -66,6 +66,21 @@ export global KeyboardData {
     callback poll-recorded-shortcut() -> string;
     callback period-changed(int);
     callback layout-changed(int);
+
+    // 键盘热力图时间线回放
+    in-out property <bool> timeline-enabled;
+    in-out property <bool> timeline-playing;
+    in-out property <bool> timeline-cumulative: true;
+    in-out property <int> timeline-speed: 1;
+    in-out property <int> timeline-index;
+    in-out property <int> timeline-count;
+    in-out property <[float]> timeline-bars;
+    in-out property <string> timeline-status;
+    in-out property <string> timeline-start-label;
+    in-out property <string> timeline-end-label;
+    callback set-timeline-enabled(bool);
+    callback timeline-seek(int);
+    callback set-timeline-cumulative(bool);
 }
 
 component ShortcutPager inherits HorizontalLayout {
@@ -320,6 +335,18 @@ export component KeyboardPage {
         interval: Theme.dur-state;
         triggered => { self.running = false; }
     }
+    timeline-timer := Timer {
+        running: root.active && KeyboardData.timeline-enabled && KeyboardData.timeline-playing && KeyboardData.timeline-count > 1;
+        interval: KeyboardData.timeline-speed == 4 ? 150ms
+            : KeyboardData.timeline-speed == 2 ? 300ms : 600ms;
+        triggered => {
+            if (KeyboardData.timeline-index + 1 < KeyboardData.timeline-count) {
+                KeyboardData.timeline-seek(KeyboardData.timeline-index + 1);
+            } else {
+                KeyboardData.timeline-playing = false;
+            }
+        }
+    }
     ScrollView {
         scrolled => {
             moving.running = true;
@@ -397,6 +424,12 @@ export component KeyboardPage {
                     spacing: Theme.space-12;
                     cross-axis-alignment: center;
                     horizontal-stretch: 0;
+                    Button {
+                        kind: KeyboardData.timeline-enabled ? ButtonKind.primary : ButtonKind.text;
+                        icon: Icons.clock;
+                        text: "时间线";
+                        clicked => { KeyboardData.set-timeline-enabled(!KeyboardData.timeline-enabled); }
+                    }
                     Dropdown {
                         subtle: true;
                         trigger-text: "配列";
@@ -412,7 +445,7 @@ export component KeyboardPage {
             KeyboardHeatmap {
                 // 键盘包含上百个键帽和文字，入场后仅在悬停、尺寸或数据改变时重绘。
                 clip: true;
-                cache-rendering-hint: root.grow >= 1 && self.width <= 4096phx;
+                cache-rendering-hint: root.grow >= 1 && !KeyboardData.timeline-enabled && self.width <= 4096phx;
                 scrolling: moving.running;
                 keys: KeyboardData.keys;
                 width-full: KeyboardData.board-width;
@@ -421,6 +454,104 @@ export component KeyboardPage {
                 collapsible-numpad: KeyboardData.collapsible-numpad;
                 available-width: Layout.content-width;
                 grow: root.grow;
+            }
+
+            if KeyboardData.timeline-enabled && KeyboardData.timeline-count > 0: VerticalLayout {
+                spacing: Theme.space-8;
+                HorizontalLayout {
+                    spacing: Theme.space-8;
+                    cross-axis-alignment: center;
+                    IconButton {
+                        icon: KeyboardData.timeline-playing ? Icons.pause : Icons.play;
+                        tooltip: KeyboardData.timeline-playing ? "暂停回放" : "播放时间线";
+                        clicked => {
+                            if (!KeyboardData.timeline-playing && KeyboardData.timeline-index + 1 >= KeyboardData.timeline-count) {
+                                KeyboardData.timeline-seek(0);
+                            }
+                            KeyboardData.timeline-playing = !KeyboardData.timeline-playing;
+                        }
+                    }
+                    Button {
+                        kind: ButtonKind.text;
+                        text: KeyboardData.timeline-cumulative ? "累计" : "单时段";
+                        clicked => { KeyboardData.set-timeline-cumulative(!KeyboardData.timeline-cumulative); }
+                    }
+                    Button {
+                        kind: ButtonKind.text;
+                        text: KeyboardData.timeline-speed + "x";
+                        clicked => {
+                            KeyboardData.timeline-speed = KeyboardData.timeline-speed == 1 ? 2
+                                : KeyboardData.timeline-speed == 2 ? 4 : 1;
+                        }
+                    }
+                    Label {
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        text: KeyboardData.timeline-status;
+                        style: Theme.caption;
+                        color: Theme.text-2;
+                    }
+                }
+                track := Rectangle {
+                    height: 32px;
+                    background: Theme.surface-2;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    clip: true;
+
+                    for bar[i] in KeyboardData.timeline-bars: Rectangle {
+                        property <bool> active-bar: KeyboardData.timeline-cumulative
+                            ? i <= KeyboardData.timeline-index
+                            : i == KeyboardData.timeline-index;
+                        x: (parent.width / max(1, KeyboardData.timeline-count)) * i + 1px;
+                        width: max(2px, parent.width / max(1, KeyboardData.timeline-count) - 2px);
+                        height: bar > 0 ? max(3px, (parent.height - 6px) * bar) : 2px;
+                        y: parent.height - self.height - 2px;
+                        border-radius: 1px;
+                        background: active-bar ? Theme.accent : Theme.border-strong;
+                        opacity: active-bar ? 0.9 : 0.45;
+                        animate background, opacity { duration: 120ms; easing: Theme.ease; }
+                    }
+
+                    // 当前时间线游标
+                    Rectangle {
+                        x: (parent.width / max(1, KeyboardData.timeline-count)) * (KeyboardData.timeline-index + 0.5) - 1px;
+                        y: 0px;
+                        width: 2px;
+                        height: parent.height;
+                        background: Theme.accent-strong;
+                        animate x { duration: 120ms; easing: Theme.ease; }
+                    }
+
+                    scrub := TouchArea {
+                        mouse-cursor: pointer;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down || (event.kind == PointerEventKind.move && self.pressed)) {
+                                KeyboardData.timeline-playing = false;
+                                if (self.width > 0px && KeyboardData.timeline-count > 0) {
+                                    let idx = clamp(floor(self.mouse-x / self.width * KeyboardData.timeline-count), 0, KeyboardData.timeline-count - 1);
+                                    if (idx != KeyboardData.timeline-index) {
+                                        KeyboardData.timeline-seek(idx);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    Label {
+                        text: KeyboardData.timeline-start-label;
+                        style: Theme.caption;
+                        color: Theme.text-3;
+                        horizontal-stretch: 1;
+                    }
+                    Label {
+                        text: KeyboardData.timeline-end-label;
+                        style: Theme.caption;
+                        color: Theme.text-3;
+                    }
+                }
             }
 
             HorizontalLayout {

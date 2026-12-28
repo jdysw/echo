@@ -35,6 +35,7 @@ pub struct Output {
     pub period: Period,
     pub layout: echo_core::config::KeyboardLayout,
     pub view: KeyboardView,
+    pub timeline: Vec<view::TimelineSlice>,
 }
 
 #[derive(Default)]
@@ -173,6 +174,18 @@ impl Worker {
         } else {
             Default::default()
         };
+        let mut series = db
+            .and_then(|db| stats::keyboard::key_hour_series(db.conn(), range).ok())
+            .unwrap_or_default();
+        if let Some(d) = &delta {
+            for k in &d.key_hours {
+                if range.contains(k.hour_ts) && k.count > 0 {
+                    series.push((k.hour_ts, k.vk, k.count));
+                }
+            }
+        }
+        let timeline = view::build_timeline(job.period, first, last, start, &tz, &series);
+
         drop(snapshot);
         self.stored = stored;
         let mut summary = queried.unwrap_or_else(|| empty_summary(range));
@@ -212,6 +225,7 @@ impl Worker {
             period: job.period,
             layout: job.layout,
             view,
+            timeline,
         }
     }
 }

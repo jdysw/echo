@@ -1,9 +1,12 @@
 //! 把 [`KeyboardSummary`] 整理成界面要的样子（纯函数，可单元测试）。
 
+use std::collections::HashMap;
+
 use echo_core::config::KeyboardLayout;
 use echo_core::convert;
+use echo_core::daytime::{self, DayStart, TimeZone};
 use echo_core::stats::{KeyboardSummary, heat_level};
-use time::Date;
+use time::{Date, Duration};
 
 use super::layout::{self, Zone};
 
@@ -147,21 +150,28 @@ fn hour_range(h: usize) -> String {
     format!("{h}:00–{}:00", h + 1)
 }
 
-pub fn build(
-    period: Period,
+/// 时间线回放的单个时间切片（按日视图为 24 小时，按周/月视图为逐日）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineSlice {
+    pub label: String,
+    pub total: i64,
+    /// 相对本周期最忙切片的归一化高度（0.0–1.0），用于时间轴背景波形
+    pub density: f32,
+    pub keys: Vec<(u16, i64)>,
+}
+
+/// 将一组 `(vk, count)` 映射为指定配列的热力图键帽、最常按键提示与未映射按键提示。
+pub fn build_heatmap_keys(
     layout_kind: KeyboardLayout,
-    today: Date,
-    first: Date,
-    last: Date,
-    s: &KeyboardSummary,
-) -> KeyboardView {
+    key_counts: &[(u16, i64)],
+) -> (Vec<KeyView>, String, String) {
     let spec = layout::spec(layout_kind);
-    let key_total: i64 = s.keys.iter().map(|k| k.count).sum();
+    let key_total: i64 = key_counts.iter().map(|(_, c)| *c).sum();
     let count_of = |vks: &[u16]| -> i64 {
-        s.keys
+        key_counts
             .iter()
-            .filter(|k| vks.contains(&k.vk))
-            .map(|k| k.count)
+            .filter(|(vk, _)| vks.contains(vk))
+            .map(|(_, c)| *c)
             .sum()
     };
     let counts: Vec<i64> = spec.keys.iter().map(|k| count_of(k.vks)).collect();
@@ -224,6 +234,149 @@ pub fn build(
     } else {
         String::new()
     };
+
+    (keys, top_key, unmapped_note)
+}
+
+/// 将 `key_hour` 明细按当前周期切分成有序时间片（日：24 小时；周/月：逐日）。
+pub fn build_timeline(
+    period: Period,
+    first: Date,
+    last: Date,
+    day_start: DayStart,
+    tz: &dyn TimeZone,
+    series: &[(i64, u16, i64)],
+) -> Vec<TimelineSlice> {
+    match period {
+        Period::Today => {
+            let start_h = usize::from(day_start.hour % 24);
+            let mut buckets: Vec<HashMap<u16, i64>> = vec![HashMap::new(); 24];
+            for &(hour_ts, vk, count) in series {
+                if count <= 0 {
+                    continue;
+                }
+                let h = usize::from(daytime::local_hour(hour_ts, tz));
+                let idx = (h + 24 - start_h) % 24;
+                *buckets[idx].entry(vk).or_default() += count;
+            }
+            let totals: Vec<i64> = buckets.iter().map(|m| m.values().sum()).collect();
+            let max_total = totals.iter().copied().max().unwrap_or(0);
+            buckets
+                .into_iter()
+                .zip(totals)
+                .enumerate()
+                .map(|(i, (m, total))| {
+                    let h = (start_h + i) % 24;
+                    let density = if max_total > 0 {
+                        total as f32 / max_total as f32
+                    } else {
+                        0.0
+                    };
+                    TimelineSlice {
+                        label: format!("{h:02}:00"),
+                        total,
+                        density,
+                        keys: m.into_iter().collect(),
+                    }
+                })
+                .collect()
+        }
+        Period::Week | Period::Month => {
+            let mut days = Vec::new();
+            let mut d = first;
+            while d <= last {
+                days.push(d);
+                let Some(next) = d.checked_add(Duration::days(1)) else {
+                    break;
+                };
+                d = next;
+            }
+            let mut buckets: Vec<HashMap<u16, i64>> = vec![HashMap::new(); days.len()];
+            for &(hour_ts, vk, count) in series {
+                if count <= 0 {
+                    continue;
+                }
+                let day = daytime::logical_day(hour_ts, day_start, tz);
+                if let Ok(idx) = days.binary_search(&day) {
+                    *buckets[idx].entry(vk).or_default() += count;
+                }
+            }
+            let totals: Vec<i64> = buckets.iter().map(|m| m.values().sum()).collect();
+            let max_total = totals.iter().copied().max().unwrap_or(0);
+            buckets
+                .into_iter()
+                .zip(totals)
+                .zip(days)
+                .map(|((m, total), day)| {
+                    let density = if max_total > 0 {
+                        total as f32 / max_total as f32
+                    } else {
+                        0.0
+                    };
+                    TimelineSlice {
+                        label: md(day),
+                        total,
+                        density,
+                        keys: m.into_iter().collect(),
+                    }
+                })
+                .collect()
+        }
+    }
+}
+
+/// 生成时间线第 `index` 帧的热力图键帽、最常按键、未映射说明与状态文案。
+pub fn timeline_frame(
+    layout_kind: KeyboardLayout,
+    slices: &[TimelineSlice],
+    index: usize,
+    cumulative: bool,
+) -> (Vec<KeyView>, String, String, String) {
+    if slices.is_empty() {
+        let (keys, top, unmapped) = build_heatmap_keys(layout_kind, &[]);
+        return (keys, top, unmapped, String::new());
+    }
+    let idx = index.min(slices.len() - 1);
+    let (counts, status) = if cumulative {
+        let mut acc: HashMap<u16, i64> = HashMap::new();
+        let mut total = 0i64;
+        for slice in &slices[..=idx] {
+            total += slice.total;
+            for &(vk, c) in &slice.keys {
+                *acc.entry(vk).or_default() += c;
+            }
+        }
+        let status = format!(
+            "截至 {} · {} 次按键",
+            slices[idx].label,
+            convert::format_count(total)
+        );
+        (acc.into_iter().collect::<Vec<_>>(), status)
+    } else {
+        let slice = &slices[idx];
+        let status = format!(
+            "{} · {} 次按键",
+            slice.label,
+            convert::format_count(slice.total)
+        );
+        (slice.keys.clone(), status)
+    };
+    let (keys, top, unmapped) = build_heatmap_keys(layout_kind, &counts);
+    (keys, top, unmapped, status)
+}
+
+pub fn build(
+    period: Period,
+    layout_kind: KeyboardLayout,
+    today: Date,
+    first: Date,
+    last: Date,
+    s: &KeyboardSummary,
+) -> KeyboardView {
+    let spec = layout::spec(layout_kind);
+    let raw_keys: Vec<(u16, i64)> = s.keys.iter().map(|k| (k.vk, k.count)).collect();
+    let key_total: i64 = raw_keys.iter().map(|(_, c)| *c).sum();
+    let (keys, top_key, unmapped_note) = build_heatmap_keys(layout_kind, &raw_keys);
 
     let top_shortcut = s.shortcuts.first().map_or(0, |x| x.1).max(1);
     let shortcut_total: i64 = s

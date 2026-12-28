@@ -89,6 +89,23 @@ pub fn key_heatmap(conn: &Connection, range: TimeRange) -> Result<Vec<KeyHeat>> 
     Ok(to_heat(&key_counts(conn, range)?))
 }
 
+/// 区间内按「小时 × 键码」的明细计数（用于键盘热力图时间线回放）。
+pub fn key_hour_series(conn: &Connection, range: TimeRange) -> Result<Vec<(i64, u16, i64)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT hour_ts, vk, count FROM key_hour
+         WHERE hour_ts >= ?1 AND hour_ts < ?2 AND count > 0
+         ORDER BY hour_ts",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![range.start, range.end], |r| {
+        Ok((r.get(0)?, r.get::<_, i64>(1)? as u16, r.get(2)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
 /// 快捷键排行前 `n` 名（逻辑日 `[first, last]`）。
 pub fn top_shortcuts(
     conn: &Connection,

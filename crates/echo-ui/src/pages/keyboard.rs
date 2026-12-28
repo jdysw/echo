@@ -35,6 +35,11 @@ struct KeyboardState {
     keys: Rc<VecModel<KeyboardKey>>,
     shortcuts: Rc<VecModel<KeyboardShortcut>>,
     hours: Rc<VecModel<KeyboardHour>>,
+    timeline_bars: Rc<VecModel<f32>>,
+    full_keys: RefCell<Vec<KeyboardKey>>,
+    full_top_key: RefCell<String>,
+    full_unmapped_note: RefCell<String>,
+    timeline: RefCell<Vec<view::TimelineSlice>>,
 }
 
 thread_local! {
@@ -54,6 +59,11 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
         keys: Rc::new(VecModel::default()),
         shortcuts: Rc::new(VecModel::default()),
         hours: Rc::new(VecModel::default()),
+        timeline_bars: Rc::new(VecModel::default()),
+        full_keys: RefCell::new(Vec::new()),
+        full_top_key: RefCell::new(String::new()),
+        full_unmapped_note: RefCell::new(String::new()),
+        timeline: RefCell::new(Vec::new()),
     });
     STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
     ui.global::<crate::ArchiveData>().on_shift(shift);
@@ -71,6 +81,56 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     d.set_keys(ModelRc::from(state.keys.clone()));
     d.set_shortcuts(ModelRc::from(state.shortcuts.clone()));
     d.set_hours(ModelRc::from(state.hours.clone()));
+    d.set_timeline_bars(ModelRc::from(state.timeline_bars.clone()));
+
+    {
+        let weak = Rc::downgrade(&state);
+        d.on_set_timeline_enabled(move |enabled| {
+            let Some(state) = weak.upgrade() else { return };
+            let Some(ui) = state.ui.upgrade() else { return };
+            let d = ui.global::<KeyboardData>();
+            d.set_timeline_enabled(enabled);
+            if !enabled {
+                d.set_timeline_playing(false);
+                state.restore_full_heatmap(&ui);
+                return;
+            }
+            let count = state.timeline.borrow().len();
+            if count == 0 {
+                d.set_timeline_playing(false);
+                return;
+            }
+            let first_active = state
+                .timeline
+                .borrow()
+                .iter()
+                .position(|s| s.total > 0)
+                .unwrap_or(0);
+            state.apply_timeline_frame(&ui, first_active);
+            d.set_timeline_playing(count > 1);
+        });
+    }
+    {
+        let weak = Rc::downgrade(&state);
+        d.on_timeline_seek(move |idx| {
+            let Some(state) = weak.upgrade() else { return };
+            let Some(ui) = state.ui.upgrade() else { return };
+            state.apply_timeline_frame(&ui, idx.max(0) as usize);
+        });
+    }
+    {
+        let weak = Rc::downgrade(&state);
+        d.on_set_timeline_cumulative(move |cumulative| {
+            let Some(state) = weak.upgrade() else { return };
+            let Some(ui) = state.ui.upgrade() else { return };
+            let d = ui.global::<KeyboardData>();
+            d.set_timeline_cumulative(cumulative);
+            if d.get_timeline_enabled() {
+                let idx = d.get_timeline_index().max(0) as usize;
+                state.apply_timeline_frame(&ui, idx);
+            }
+        });
+    }
 
     {
         let weak = Rc::downgrade(&state);
@@ -264,6 +324,44 @@ impl KeyboardState {
         self.busy.set(true);
     }
 
+    fn restore_full_heatmap(&self, ui: &AppWindow) {
+        let d = ui.global::<KeyboardData>();
+        d.set_top_key(self.full_top_key.borrow().as_str().into());
+        d.set_unmapped_note(self.full_unmapped_note.borrow().as_str().into());
+        sync_model(&self.keys, self.full_keys.borrow().clone());
+    }
+
+    fn apply_timeline_frame(&self, ui: &AppWindow, index: usize) {
+        let slices = self.timeline.borrow();
+        if slices.is_empty() {
+            return;
+        }
+        let idx = index.min(slices.len() - 1);
+        let d = ui.global::<KeyboardData>();
+        let cumulative = d.get_timeline_cumulative();
+        let (keys, top_key, unmapped_note, status) =
+            view::timeline_frame(self.layout(), &slices, idx, cumulative);
+        d.set_timeline_index(idx as i32);
+        d.set_timeline_status(status.into());
+        d.set_top_key(top_key.into());
+        d.set_unmapped_note(unmapped_note.into());
+        sync_model(
+            &self.keys,
+            keys.into_iter()
+                .map(|k| KeyboardKey {
+                    x: k.x,
+                    y: k.y,
+                    w: k.w,
+                    h: k.h,
+                    label: k.label.into(),
+                    level: k.level,
+                    tip: k.tip.into(),
+                    numpad: k.numpad,
+                })
+                .collect(),
+        );
+    }
+
     fn apply(&self, out: data::Output) {
         self.busy.set(false);
         let pending = self.pending.replace(false);
@@ -293,8 +391,6 @@ impl KeyboardState {
         d.set_board_width_compact(v.board_width_compact);
         d.set_board_height(v.board_height);
         d.set_collapsible_numpad(v.collapsible_numpad);
-        d.set_top_key(v.top_key.into());
-        d.set_unmapped_note(v.unmapped_note.into());
         d.set_peak_hour(v.peak_hour.into());
 
         let m = &v.mouse;
@@ -316,22 +412,58 @@ impl KeyboardState {
         d.set_distance_unit(m.distance_unit.into());
         d.set_distance_line(m.distance_line.clone().into());
 
-        sync_model(
-            &self.keys,
-            v.keys
-                .into_iter()
-                .map(|k| KeyboardKey {
-                    x: k.x,
-                    y: k.y,
-                    w: k.w,
-                    h: k.h,
-                    label: k.label.into(),
-                    level: k.level,
-                    tip: k.tip.into(),
-                    numpad: k.numpad,
-                })
-                .collect(),
+        let full_keys: Vec<KeyboardKey> = v
+            .keys
+            .into_iter()
+            .map(|k| KeyboardKey {
+                x: k.x,
+                y: k.y,
+                w: k.w,
+                h: k.h,
+                label: k.label.into(),
+                level: k.level,
+                tip: k.tip.into(),
+                numpad: k.numpad,
+            })
+            .collect();
+        *self.full_keys.borrow_mut() = full_keys.clone();
+        *self.full_top_key.borrow_mut() = v.top_key.clone();
+        *self.full_unmapped_note.borrow_mut() = v.unmapped_note.clone();
+
+        let timeline = out.timeline;
+        let count = timeline.len();
+        d.set_timeline_count(count as i32);
+        d.set_timeline_start_label(
+            timeline
+                .first()
+                .map(|s| s.label.as_str())
+                .unwrap_or_default()
+                .into(),
         );
+        d.set_timeline_end_label(
+            timeline
+                .last()
+                .map(|s| s.label.as_str())
+                .unwrap_or_default()
+                .into(),
+        );
+        sync_model(
+            &self.timeline_bars,
+            timeline.iter().map(|s| s.density).collect(),
+        );
+        *self.timeline.borrow_mut() = timeline;
+
+        if d.get_timeline_enabled() && count > 0 {
+            let idx = (d.get_timeline_index().max(0) as usize).min(count - 1);
+            self.apply_timeline_frame(&ui, idx);
+        } else {
+            if !v.has_data {
+                d.set_timeline_playing(false);
+            }
+            d.set_top_key(v.top_key.into());
+            d.set_unmapped_note(v.unmapped_note.into());
+            sync_model(&self.keys, full_keys);
+        }
         sync_model(
             &self.shortcuts,
             v.shortcuts
