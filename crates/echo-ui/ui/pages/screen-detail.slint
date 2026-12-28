@@ -32,6 +32,41 @@ component DetailStat inherits Card {
     }
 }
 
+export component WebsiteTable inherits Card {
+    title: ScreenData.detail-open ? "网站明细" : "网站排行";
+    property <int> page: 0;
+    property <int> count: ScreenData.sites.length;
+    changed count => { if (root.page * 8 >= root.count) {root.page = 0;} }
+    Label {
+        text: ScreenData.detail-open ? "占该应用使用时长的比例 · 未归类包含未采集的时段" : "合并所有浏览器 · 占已记录网站时长的比例";
+        color: Theme.text-2; style: Theme.caption;
+    }
+    for offset in min(8,max(0,root.count - root.page * 8)): row := HorizontalLayout {
+        property <int> idx: root.page * 8 + offset;
+        height: 36px;
+        cross-axis-alignment: center;
+        spacing: Theme.space-16;
+        Label { text: ScreenData.sites[row.idx].name; overflow: elide; horizontal-stretch: 1; }
+        Rectangle {
+            width: min(160px,root.width * 0.22);
+            height: 6px; border-radius: 3px; background: Theme.surface-2;
+            Rectangle {
+                x: 0px;
+                width: parent.width * min(1,ScreenData.sites[row.idx].share);
+                border-radius: 3px; background: Theme.accent;
+            }
+        }
+        Label { width: 105px; text: ScreenData.sites[row.idx].duration; horizontal-alignment: right; }
+        Label { width: 60px; text: ScreenData.sites[row.idx].percent; color: Theme.text-2; horizontal-alignment: right; }
+    }
+    if root.count > 8: HorizontalLayout {
+        alignment: end; spacing: Theme.space-8;
+        Button { kind: ButtonKind.secondary; text: "上一页"; enabled: root.page > 0; clicked => {root.page -= 1;} }
+        Label { text: (root.page + 1) + " / " + ceil(root.count / 8); }
+        Button { kind: ButtonKind.secondary; text: "下一页"; enabled: (root.page+1)*8 < root.count; clicked => {root.page += 1;} }
+    }
+}
+
 export component ScreenAppDetail {
     in property <float> grow: 1;
 
@@ -42,7 +77,7 @@ export component ScreenAppDetail {
 
         HorizontalLayout {
             spacing: Theme.space-12;
-            alignment: start;
+            cross-axis-alignment: center;
 
             Button {
                 kind: ButtonKind.secondary;
@@ -57,7 +92,6 @@ export component ScreenAppDetail {
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 1;
-                preferred-width: 0px;
                 Label {
                     text: ScreenData.detail.app.name;
                     style: Theme.heading;
@@ -127,6 +161,7 @@ export component ScreenAppDetail {
             }
         }
 
+        if !ScreenData.detail.loading && ScreenData.sites.length > 0: WebsiteTable { }
         if !ScreenData.detail.loading && !ScreenData.detail.has-data: Label {
             text: "这段时间没有用过它。可以换个日期看看。";
             style: Theme.body;

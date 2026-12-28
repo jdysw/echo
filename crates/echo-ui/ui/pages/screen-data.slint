@@ -35,6 +35,7 @@ export struct DisplayChoice {
 }
 
 export global ScreenData {
+    in-out property <[ScreenAppRow]> sites;
     in-out property <bool> editing;
     in-out property <string> original-name;
     in-out property <string> original-path;

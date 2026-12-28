@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Echo 网站统计",
+  "version": "0.1.0",
+  "description": "仅向本机 Echo 发送前台普通窗口的活动网站域名。",
+  "permissions": [
+    "tabs",
+    "nativeMessaging",
+    "alarms"
+  ],
+  "incognito": "not_allowed",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw48of2hZE7V/oRJh+fVTk7bo1avOWtN3WangBTsIPsN7EsIo5/WwAgVjwYHVPw6zypYZt8ir409kVRVQRMXUEidL9QnSm554CJGO8D4tE/9D85X8z48g0sLNDAMNUJD9ARO0QhozuvYJKSJ4ljptuqsDGkJ4acZmVjqyWhiBWyV0JjmTupj8dHG5yxkaI+51l9xHPL2WwCkRhO981H6cMoJ2a/ZuUw7E0yNp7vDX1eWLuTXtfFpYgSMag2fM4s4s/QKhwIv7jlED8QHUEQFZA7p6xTmFHTOo6tq5uP/8Z0ZjBD/2pRObK8IqU82eK7R7pu7MCgZA5seOhCL3zh1tqwIDAQAB"
+}

@@ -13,6 +13,7 @@ use crate::counts::{Button, Counts};
 
 pub struct Recorder {
     pending: FlushBatch,
+    web: crate::web_clock::WebClock,
     // 自动切换窗口也会结束区间。最后一次确认在场之后的部分必须能整体撤销。
     tentative: Vec<FocusSpan>,
     confirmed: i64,
@@ -40,6 +41,7 @@ impl Recorder {
         pending.sys_events.reserve(8);
         Recorder {
             pending,
+            web: Default::default(),
             tentative: Vec::new(),
             confirmed: i64::MIN,
             display_off: false,
@@ -124,6 +126,7 @@ impl Recorder {
 
     /// 把可确认的前缀交给事务。定时保存保留尾部，离开或中断时丢弃尾部。
     fn settle(&mut self, cut: i64, discard_tail: bool) {
+        self.web.settle(cut, discard_tail, &mut self.pending.web);
         self.tentative.retain_mut(|span| {
             let end = span.end_ts.min(cut);
             if end > span.start_ts {
@@ -135,6 +138,16 @@ impl Recorder {
             }
             !discard_tail && span.end_ts > span.start_ts
         });
+    }
+
+    pub fn web_activity(&mut self, session: u32, domain: Option<String>, now: i64) {
+        self.web.update(self.focus, session, domain, now);
+    }
+    pub fn close_web(&mut self, now: i64) {
+        self.web.close(now);
+    }
+    pub fn clear_web(&mut self, domain: Option<&str>) {
+        self.web.clear(domain, &mut self.pending.web);
     }
 
     pub fn set_foreground(&mut self, app: Option<AppId>, now: i64) {
@@ -207,6 +220,7 @@ impl Recorder {
         }
         let want = if active { self.fg_app } else { None };
         if self.current_app() != want {
+            self.web.close(t);
             if let Some((app, s)) = self.focus.take() {
                 self.focus_floor = self.focus_floor.max(t).max(s);
                 if active && t > s {
@@ -274,7 +288,12 @@ impl Recorder {
 
     pub fn pending_len(&self) -> usize {
         let p = &self.pending;
-        p.focus.len() + p.presence.len() + p.input.len() + p.key_hours.len() + p.shortcuts.len()
+        p.web.len()
+            + p.focus.len()
+            + p.presence.len()
+            + p.input.len()
+            + p.key_hours.len()
+            + p.shortcuts.len()
     }
 
     pub fn clear_pending(&mut self) {
@@ -331,6 +350,7 @@ impl Recorder {
     /// 打开着的活跃 / 离开区间从 `now` 重新开始。之后由调用方重新解析前台。
     pub fn reset_data(&mut self, now: i64) {
         self.pending.clear();
+        self.web = Default::default();
         self.counts.reset();
         self.tentative.clear();
         self.confirmed = i64::MIN;
@@ -366,6 +386,7 @@ impl Recorder {
     /// 把 `old` 换成 `new`（`None` 表示丢掉这个应用的数据）。
     pub fn remap_app(&mut self, old: AppId, new: Option<AppId>) {
         let p = &mut self.pending;
+        self.web.remap(old, new, &mut p.web);
         match new {
             Some(n) => {
                 p.focus
@@ -399,6 +420,7 @@ impl Recorder {
     pub fn live_delta(&self, now: i64) -> LiveDelta {
         let p = &self.pending;
         let mut d = LiveDelta {
+            web: p.web.clone(),
             now,
             paused: self.paused,
             current_app: self.current_app(),
@@ -407,6 +429,7 @@ impl Recorder {
             key_hours: p.key_hours.clone(),
             shortcuts: p.shortcuts.clone(),
         };
+        self.web.live(now, &mut d.web);
         d.focus.extend_from_slice(&self.tentative);
         if let Some((app_id, s)) = self.focus
             && now > s

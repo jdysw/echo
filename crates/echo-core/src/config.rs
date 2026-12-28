@@ -334,6 +334,9 @@ pub struct Record {
     pub idle_minutes: u32,
     /// 不记录的应用（exe 名，大小写不敏感，例如 `KeePass.exe`）
     pub excluded_apps: Vec<String>,
+    pub web_enabled: bool,
+    pub web_subdomains: bool,
+    pub excluded_sites: Vec<String>,
     /// 完整快捷键白名单。缺省沿用默认组合，显式空列表表示不统计快捷键。
     #[serde(deserialize_with = "crate::shortcuts::deserialize_list")]
     pub shortcuts: Vec<String>,
@@ -355,6 +358,9 @@ impl Default for Record {
             idle_minutes: 5,
             utc_offset_minutes: None,
             excluded_apps: Vec::new(),
+            web_enabled: false,
+            web_subdomains: false,
+            excluded_sites: Vec::new(),
             shortcuts: crate::shortcuts::defaults(),
             shortcut_capture_all: false,
             keyboard_hook: true,

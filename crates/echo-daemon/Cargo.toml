@@ -1,5 +1,6 @@
 [package]
 name = "echo-daemon"
+default-run = "EchoDaemon"
 description = "Echo 后台采集、托盘与提醒（EchoDaemon.exe）"
 version.workspace = true
 edition.workspace = true
@@ -13,9 +14,15 @@ build = "build.rs"
 name = "EchoDaemon"
 path = "src/main.rs"
 
+[[bin]]
+name = "EchoBrowserHost"
+path = "src/browser_host.rs"
+
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 echo-core.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Storage_Packaging_Appx"] }
+windows-sys = { workspace = true, features = ["Win32_Storage_Packaging_Appx", "Win32_System_Diagnostics_ToolHelp"] }
 # WinRT 通知和媒体播放状态
 windows = { workspace = true, features = ["Win32_System_WinRT", "Media_Control", "UI_Shell", "Foundation_Metadata"] }
 

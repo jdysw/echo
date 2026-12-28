@@ -39,12 +39,14 @@ pub struct Output {
     pub seq: u64,
     pub view: ScreenView,
     pub detail: Option<DetailView>,
+    pub sites: Vec<(String, i64, i64)>,
     /// 本次新出现的应用图标（每个应用只发一次）
     pub icons: Vec<(AppId, IconPixels)>,
 }
 
 #[derive(Clone)]
 struct Baseline {
+    sites: Rc<[echo_core::web::Usage]>,
     rules: DisplayRules,
     spans: Vec<FocusSpan>,
     previous: Rc<[FocusSpan]>,
@@ -125,6 +127,7 @@ impl Worker {
             prev_range = TimeRange::new(prev_range.start, prev_range.start + elapsed);
         }
 
+        let mut sites = Vec::new();
         let mut spans = Vec::new();
         let mut prev_secs = 0;
         let mut detail_spans: Option<Vec<FocusSpan>> = None;
@@ -173,6 +176,7 @@ impl Worker {
             self.stored = stored;
             self.earliest = base.earliest;
             spans = base.spans;
+            sites.extend(base.sites.iter().cloned());
             prev_secs = base
                 .previous
                 .iter()
@@ -183,7 +187,15 @@ impl Worker {
             self.db = None;
         }
         if let Some(d) = &delta {
+            // 和应用增量使用同一落盘边界，防止快照与落盘交叠时重复累计。
+            let stored_end = spans.iter().map(|s| s.end_ts).max().unwrap_or(range.start);
             merge_live(&mut spans, d, range);
+            for w in &d.web {
+                let secs = range.overlap(w.start_ts.max(stored_end), w.end_ts);
+                if secs > 0 {
+                    sites.push((w.app_id, w.domain.clone(), secs));
+                }
+            }
             prev_secs += d.focus_secs_in(prev_range);
             if let (Some(ds), Some(days)) = (detail_spans.as_mut(), detail_days.as_deref())
                 && let (Some(a), Some(b)) = (days.first(), days.last())
@@ -230,8 +242,31 @@ impl Worker {
             })
         });
 
+        let mut totals = HashMap::new();
+        for (id, domain, secs) in sites {
+            if job.detail.is_none_or(|app| app == self.rules.primary(id)) {
+                *totals.entry(domain).or_insert(0i64) += secs;
+            }
+        }
+        let tracked: i64 = totals.values().sum();
+        let total = job.detail.map_or(tracked, |id| {
+            spans
+                .iter()
+                .filter(|s| s.app_id == id)
+                .map(|s| s.end_ts - s.start_ts)
+                .sum()
+        });
+        let mut sites: Vec<_> = totals
+            .into_iter()
+            .map(|(name, n)| (name, n, total))
+            .collect();
+        sites.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        if tracked > 0 && total > tracked {
+            sites.push(("未归类".into(), total - tracked, total));
+        }
         let icons = self.load_icons(&want);
         Output {
+            sites,
             history,
             defer,
             seq: job.seq,
@@ -264,6 +299,9 @@ impl Worker {
         };
         let earliest = stats::together::earliest_record(conn)?;
         Ok(Baseline {
+            sites: echo_core::web::usage(conn, range)
+                .unwrap_or_default()
+                .into(),
             rules: DisplayRules::read(conn)?,
             spans,
             previous,

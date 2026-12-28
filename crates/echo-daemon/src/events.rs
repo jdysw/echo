@@ -64,6 +64,7 @@ impl Daemon {
         }
         let now = now_unix();
         if self.last_fg != hwnd {
+            self.rec.close_web(now);
             self.stop_uwp_retry();
         }
         self.last_fg = hwnd;
@@ -257,6 +258,9 @@ impl Daemon {
             self.rec
                 .set_shortcut_capture_all(next.record.shortcut_capture_all);
         }
+        if self.config.record != next.record {
+            self.rec.close_web(now_unix());
+        }
         self.config = next;
         if kbd_hook_changed {
             self.input.reset();
@@ -362,6 +366,65 @@ impl Daemon {
             );
         }
         match req {
+            Request::WebActivity {
+                browser,
+                domain,
+                session,
+            } => {
+                if !self.config.record.web_enabled {
+                    return (
+                        Response::Error {
+                            message: "网站统计未开启".into(),
+                        },
+                        false,
+                    );
+                }
+                if !matches!(
+                    browser.as_str(),
+                    "chrome.exe" | "msedge.exe" | "firefox.exe" | "ego.exe"
+                ) {
+                    return (
+                        Response::Error {
+                            message: "未知浏览器".into(),
+                        },
+                        false,
+                    );
+                }
+                self.browsers.insert(browser.clone(), now);
+                let domain = domain.and_then(|d| echo_core::web::classify(&self.config.record, &d));
+                if domain.is_some() {
+                    let hwnd = unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+                    };
+                    if hwnd != self.last_fg {
+                        self.on_foreground(hwnd);
+                    }
+                    let Some(id) = self.rec.current_app() else {
+                        return (Response::Ok, false);
+                    };
+                    let matches_browser = matches!(
+                        foreground::resolve(hwnd, self.own_pid),
+                        Target::App(path, _) if file_name(&path).eq_ignore_ascii_case(&browser)
+                            && self.apps.get(&path.to_lowercase()) == Some(&id)
+                    );
+                    if !matches_browser {
+                        return (Response::Ok, false);
+                    }
+                }
+                self.rec.web_activity(session, domain, now);
+                (Response::Ok, false)
+            }
+            Request::ClearWeb { domain } => {
+                let resp = if echo_core::web::clear(self.db.conn(), domain.as_deref()).is_ok() {
+                    self.rec.clear_web(domain.as_deref());
+                    Response::Ok
+                } else {
+                    Response::Error {
+                        message: "清除网站记录失败".into(),
+                    }
+                };
+                (resp, false)
+            }
             Request::BeginMaintenance => (self.begin_maintenance(), false),
             Request::EndMaintenance => {
                 if self.finish_maintenance() {
@@ -405,6 +468,12 @@ impl Daemon {
             }
             Request::Status => (
                 Response::Status(DaemonStatus {
+                    browsers: self
+                        .browsers
+                        .iter()
+                        .filter(|(_, t)| now - **t < 35 && self.config.record.web_enabled)
+                        .map(|(s, _)| s.clone())
+                        .collect(),
                     version: env!("CARGO_PKG_VERSION").into(),
                     protocol: PROTOCOL_VERSION,
                     pid: self.own_pid,

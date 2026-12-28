@@ -79,6 +79,14 @@ pub enum PauseFor {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd")]
 pub enum Request {
+    WebActivity {
+        browser: String,
+        domain: Option<String>,
+        session: u32,
+    },
+    ClearWeb {
+        domain: Option<String>,
+    },
     /// 取 daemon 内存里还没落盘的数据
     GetLiveDelta,
     /// 重新读取 config.toml
@@ -107,6 +115,8 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
+    #[serde(default)]
+    pub browsers: Vec<String>,
     pub version: String,
     pub protocol: u32,
     pub pid: u32,
@@ -127,6 +137,8 @@ pub struct DaemonStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LiveDelta {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub web: Vec<crate::web::Visit>,
     pub now: i64,
     pub paused: bool,
     /// 当前前台应用（离开或暂停时为 `None`）
@@ -341,6 +353,7 @@ mod tests {
     #[test]
     fn responses_roundtrip() {
         let delta = LiveDelta {
+            web: vec![],
             now: 1000,
             paused: false,
             current_app: Some(1),
@@ -373,6 +386,7 @@ mod tests {
             Response::Ok,
             Response::LiveDelta(delta),
             Response::Status(DaemonStatus {
+                browsers: vec![],
                 version: "0.1.0".into(),
                 protocol: PROTOCOL_VERSION,
                 pid: 42,

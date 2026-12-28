@@ -54,6 +54,18 @@ export global SettingsData {
     in property <[string]> zone-options;
     in-out property <int> zone-index;
     callback set-zone(index: int);
+    in-out property <bool> web-enabled;
+    in-out property <bool> web-subdomains;
+    in property <string> web-status;
+    in property <string> web-result;
+    in property <[string]> blocked-sites;
+    in-out property <string> site-input;
+    in-out property <bool> confirm-web;
+    callback set-web(bool);
+    callback set-subdomains(bool);
+    callback edit-site(string,bool);
+    callback clear-web(string);
+    callback export-web();
     in-out property <bool> allowlist;
     callback set-allowlist(enabled: bool);
     in-out property <bool> keyboard-hook: true;
@@ -495,6 +507,68 @@ export component SettingsPage {
 
                     // ------------------------------------------------ 隐私与数据
                     if root.section == 2: Card {
+                        title: "网站统计";
+                        flat: true;
+                        spacing: Theme.space-8;
+                        SettingRow {
+                            title: "记录前台网站";
+                            description: "需安装 Echo 浏览器扩展。仅记录域名，自动跳过隐私窗口。";
+                            Switch {
+                                accessible-name: "记录前台网站";
+                                checked <=> SettingsData.web-enabled;
+                                toggled(on) => { SettingsData.set-web(on); }
+                            }
+                        }
+                        if SettingsData.web-enabled: SettingRow {
+                            title: "浏览器连接";
+                            description: SettingsData.web-status;
+                            Button { text: "刷新"; kind: ButtonKind.secondary; clicked => { SettingsData.refresh-section(2); } }
+                        }
+                        if SettingsData.web-enabled: SettingRow {
+                            title: "区分子域名";
+                            description: "默认合并到主域名，切换仅影响新记录。";
+                            Switch {
+                                accessible-name: "区分子域名";
+                                checked <=> SettingsData.web-subdomains;
+                                toggled(on) => { SettingsData.set-subdomains(on); }
+                            }
+                        }
+                        Divider { }
+                        Label { text: "排除新访问（包括子域名），或清除指定域名的历史记录"; color: Theme.text-2; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: Theme.space-8;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: Theme.control-height;
+                                background: Theme.surface-2;
+                                border-radius: Theme.radius-sm;
+                                border-width: 1px;
+                                border-color: site.has-focus ? Theme.accent : Theme.border-strong;
+                                site := TextInput {
+                                    x: Theme.space-8; width: parent.width - 2 * Theme.space-8;
+                                    height: 100%; single-line: true;
+                                    text <=> SettingsData.site-input; color: Theme.text;
+                                    font-family: Theme.font-family; font-size: Theme.body.size;
+                                    vertical-alignment: center; accessible-label: "域名，如 example.com";
+                                    accepted => { SettingsData.edit-site(self.text,true); }
+                                }
+                            }
+                            Button { text: "加入排除"; clicked => { SettingsData.edit-site(site.text,true); } }
+                            Button { text: "清除此域名"; enabled: site.text != ""; kind: ButtonKind.secondary; clicked => { SettingsData.confirm-web = true; } }
+                        }
+                        for domain in SettingsData.blocked-sites: HorizontalLayout {
+                            Label { text: domain; horizontal-stretch: 1; overflow: elide; }
+                            Button { text: "移除"; kind: ButtonKind.text; clicked => { SettingsData.edit-site(domain,false); } }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.space-8;
+                            alignment: start;
+                            Button { text: "导出已保存的网站 CSV"; kind: ButtonKind.secondary; clicked => { SettingsData.export-web(); } }
+                            Button { text: "清除全部网站记录"; kind: ButtonKind.secondary; clicked => { SettingsData.site-input = ""; SettingsData.confirm-web = true; } }
+                        }
+                        if SettingsData.web-result != "": Label { text: SettingsData.web-result; color: Theme.text-2; wrap: word-wrap; }
+                    }
+                    if root.section == 2: Card {
                         flat: true;
                         title: "本机数据";
                         spacing: 0;
@@ -688,6 +762,14 @@ export component SettingsPage {
         cancelled => { SettingsData.decide-import(false); }
     }
 
+    if SettingsData.confirm-web: ConfirmDialog {
+        width: root.width; height: root.height;
+        title: SettingsData.site-input == "" ? "清除全部网站记录？" : "清除此域名的记录？";
+        message: "将永久清除" + (SettingsData.site-input == "" ? "所有网站" : SettingsData.site-input) + "的统计明细。应用总时长和已导出的文件会保留。";
+        confirm-text: "清除";
+        confirmed => { SettingsData.confirm-web = false; SettingsData.clear-web(SettingsData.site-input); }
+        cancelled => { SettingsData.confirm-web = false; }
+    }
     if SettingsData.confirm-delete: ConfirmDialog {
         width: root.width;
         height: root.height;

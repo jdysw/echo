@@ -66,8 +66,11 @@ jobs:
         shell: pwsh
         run: |
           $setup = "dist/Echo-Setup-${{ steps.ver.outputs.version }}.exe"
-          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
-          "$hash  $(Split-Path $setup -Leaf)" | Out-File -Encoding ascii dist/SHA256SUMS.txt
+          $web = "dist/Echo-Web-${{ steps.ver.outputs.version }}.zip"
+          Get-FileHash -LiteralPath $setup,$web -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          "web=$web" >> $env:GITHUB_OUTPUT
           "setup=$setup" >> $env:GITHUB_OUTPUT
 
       - name: 创建 Release
@@ -76,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ghArgs = @('release', 'create', '${{ github.ref_name }}',
-                    '${{ steps.files.outputs.setup }}', 'dist/SHA256SUMS.txt',
+                    '${{ steps.files.outputs.setup }}', '${{ steps.files.outputs.web }}', 'dist/SHA256SUMS.txt',
                     '--title', 'Echo ${{ steps.ver.outputs.version }}', '--generate-notes', '--verify-tag')
           if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') { $ghArgs += '--prerelease' }
           gh @ghArgs

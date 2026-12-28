@@ -531,3 +531,77 @@ fn shortcut_capture_all_enforces_daily_cap_across_flushes() {
     assert_eq!(r.pending().shortcuts.len(), 1);
     assert_eq!(r.pending().shortcuts[0].combo, "Win+Ctrl+Alt+0");
 }
+
+#[test]
+fn web_across_flush_pause_and_midnight() {
+    use echo_core::{
+        Db,
+        model::{NewApp, TimeRange},
+        stats, web,
+    };
+    let mut db = Db::open_in_memory().unwrap();
+    let id = db
+        .ensure_app(
+            &NewApp {
+                exe_path: "chrome.exe".into(),
+                exe_name: "chrome.exe".into(),
+                ..Default::default()
+            },
+            0,
+        )
+        .unwrap();
+    let mut r = rec();
+    r.set_foreground(Some(id), 90);
+    r.web_activity(1, Some("example.org".into()), 91);
+    r.web_activity(1, Some("example.org".into()), 105);
+    r.prepare_flush(99, 105);
+    db.write_batch(r.pending()).unwrap();
+    r.clear_pending();
+    r.web_activity(1, None, 111);
+    r.web_activity(1, Some("github.com".into()), 115);
+    r.set_paused(true, 120);
+    r.web_activity(1, Some("private.org".into()), 121);
+    r.set_paused(false, 138);
+    r.set_foreground(Some(id), 138);
+    r.prepare_flush(145, 145);
+    db.write_batch(r.pending()).unwrap();
+    for (range, expected) in [(TimeRange::new(90, 100), 9), (TimeRange::new(100, 145), 16)] {
+        let total: i64 = web::usage(db.conn(), range)
+            .unwrap()
+            .iter()
+            .map(|v| v.2)
+            .sum();
+        assert_eq!(total, expected);
+        assert!(total <= stats::screen_secs(db.conn(), range).unwrap());
+    }
+    echo_core::export::delete_all_data(&db).unwrap();
+    assert!(
+        web::usage(db.conn(), TimeRange::new(0, 200))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn web_tracks_only_confirmed_focus() {
+    let mut r = rec();
+    r.set_foreground(Some(1), 100);
+    r.web_activity(1, Some("a.com".into()), 102);
+    r.web_activity(1, Some("b.com".into()), 110);
+    r.web_activity(2, None, 111);
+    r.prepare_flush(105, 115);
+    assert_eq!(r.pending().web[0].end_ts, 105);
+    r.clear_pending();
+    r.set_foreground(Some(2), 120);
+    r.go_away(113, 150);
+    assert_eq!(r.pending().web.len(), 2);
+    assert_eq!(r.pending().web[0].start_ts, 105);
+    assert_eq!(r.pending().web[1].end_ts, 113);
+    r.clear_pending();
+    r.activity(160);
+    r.web_activity(1, Some("a.com".into()), 160);
+    r.set_locked(true, 210);
+    assert_eq!(r.pending().web[0].end_ts, 195);
+    r.clear_web(None);
+    assert!(r.live_delta(220).web.is_empty());
+}

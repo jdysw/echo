@@ -261,6 +261,7 @@ pub fn export_json(
 /// 一个事务完成。调用后 daemon 需要清空内存中的 app_id 缓存。
 pub fn delete_all_data(db: &Db) -> Result<(), DbError> {
     let tx = db.conn().unchecked_transaction()?;
+    tx.execute("DELETE FROM website WHERE id IS NOT NULL", [])?;
     // 先删引用 app 的表，再删 app（外键）
     for table in DATA_TABLES.iter().rev() {
         tx.execute(&format!("DELETE FROM {table}"), [])?;

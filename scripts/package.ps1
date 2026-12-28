@@ -46,7 +46,7 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-$exes = @('EchoDaemon.exe', 'Echo.exe') | ForEach-Object { Join-Path $root "target\release\$_" }
+$exes = @('EchoDaemon.exe', 'Echo.exe', 'EchoBrowserHost.exe') | ForEach-Object { Join-Path $root "target\release\$_" }
 foreach ($exe in $exes) {
     if (-not (Test-Path $exe)) {
         Write-Host "错误：构建产物不存在：$exe" -ForegroundColor Red
@@ -69,13 +69,16 @@ if (-not (Test-Path $setup)) {
     exit 1
 }
 
+& (Join-Path $root 'scripts/package-web.ps1') -Version $version
+$web = Join-Path $root "dist/Echo-Web-$version.zip"
+
 # ---- 5. 体积汇总（记录到 docs/perf.md）
 function Format-Size([long]$bytes) {
     if ($bytes -ge 1MB) { '{0:N2} MB' -f ($bytes / 1MB) } else { '{0:N0} KB' -f ($bytes / 1KB) }
 }
 Write-Host ''
 Write-Host '==> 完成' -ForegroundColor Green
-foreach ($f in $exes + $setup) {
+foreach ($f in $exes + $setup + $web) {
     $item = Get-Item $f
     Write-Host ('    {0,-28} {1,12}' -f $item.Name, (Format-Size $item.Length))
 }

@@ -96,6 +96,9 @@ Name: "desktopicon"; Description: "{cm:TaskDesktopIcon}"; GroupDescription: "{cm
 Name: "autostart";   Description: "{cm:TaskAutostart}";   GroupDescription: "{cm:TaskGroupStartup}"
 
 [Files]
+Source: "{#BuildDir}\EchoBrowserHost.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\extensions\echo-web\*.json"; DestDir: "{app}\echo-web"; Flags: ignoreversion
+Source: "..\extensions\echo-web\Register.ps1"; DestDir: "{app}\echo-web"; Flags: ignoreversion
 Source: "{#BuildDir}\{#DaemonExe}";        DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\{#AppExe}";           DestDir: "{app}"; Flags: ignoreversion
 Source: "THIRD-PARTY-NOTICES.txt";         DestDir: "{app}"; Flags: ignoreversion
@@ -109,6 +112,9 @@ Name: "{code:DesktopPath}\{#AppName}";  Filename: "{app}\{#AppExe}"; WorkingDir:
 Type: files; Name: "{code:DesktopPath}\{#AppName}.lnk"; Tasks: not desktopicon; Check: ExistingEchoShortcut
 
 [Registry]
+Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.jdysw.echo"; ValueType: string; ValueName: ""; ValueData: "{app}\echo-web\chromium.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\com.jdysw.echo"; ValueType: string; ValueName: ""; ValueData: "{app}\echo-web\chromium.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Mozilla\NativeMessagingHosts\com.jdysw.echo"; ValueType: string; ValueName: ""; ValueData: "{app}\echo-web\firefox.json"; Flags: uninsdeletekey
 ; 开机自启：值为带引号的 daemon 完整路径（设置页读写同一个键）
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#DaemonExe}"""; Flags: uninsdeletevalue; Tasks: autostart
 ; 本次没勾选开机自启 → 删掉旧值

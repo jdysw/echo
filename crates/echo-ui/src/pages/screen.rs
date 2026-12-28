@@ -128,7 +128,10 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
         .update_editor(|e| e.selected.clear()));
     on!(on_filter_choices, |s, q| s
         .update_editor(|e| e.filter = q.to_lowercase()));
-    on!(on_close_app, |s| s.close_app());
+    on!(on_close_app, |s| {
+        s.close_app();
+        s.refresh(false);
+    });
     on!(on_toggle_all, |s| {
         s.show_all.set(!s.show_all.get());
         s.sync_rows();
@@ -257,6 +260,7 @@ impl ScreenState {
             .unwrap_or_default();
         self.detail.set(Some(id));
         let d = ui.global::<ScreenData>();
+        d.set_sites(ModelRc::default());
         d.set_detail(ScreenDetail {
             app: self.app_row(&view::AppRow {
                 app_id: id,
@@ -274,6 +278,7 @@ impl ScreenState {
         self.cancel_display();
         self.detail.set(None);
         if let Some(ui) = self.ui.upgrade() {
+            ui.global::<ScreenData>().set_sites(ModelRc::default());
             ui.global::<ScreenData>().set_detail_open(false);
         }
     }
@@ -326,6 +331,26 @@ impl ScreenState {
         if let Some(history) = out.history {
             super::archive::usage(&ui, history, self.period.get());
         }
+        let sites: Vec<crate::ScreenAppRow> = out
+            .sites
+            .into_iter()
+            .map(|(domain, secs, total)| {
+                let share = secs as f64 / total.max(1) as f64;
+                crate::ScreenAppRow {
+                    name: domain.into(),
+                    duration: if secs < 60 {
+                        format!("{secs} 秒")
+                    } else {
+                        echo_core::convert::format_duration(secs)
+                    }
+                    .into(),
+                    percent: view::percent(share).into(),
+                    share: share as f32,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        d.set_sites(ModelRc::new(VecModel::from(sites)));
         convert::apply_view(&d, &out.view, &self.view.borrow());
         self.view.replace(out.view);
         self.sync_rows();

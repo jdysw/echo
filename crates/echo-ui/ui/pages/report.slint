@@ -20,6 +20,7 @@ export { ReportCardData, ReportCardKind, ReportRow, ReportBar }
 export { ReportLongData, LongTile, LongPart, LongApp, LongRecord, LongKey }
 
 export global ReportData {
+    in-out property <string> website;
     /// 0 = 周报，1 = 月报，2 = 年度回响
     in-out property <int> kind;
     /// 「周报」
@@ -158,6 +159,12 @@ export component ReportPage {
                 }
             }
 
+            if !ReportData.loading && ReportData.cards.length > 0 && ReportData.website != "": HorizontalLayout {
+                spacing: Theme.space-12;
+                Label { text: "使用最久的网站"; color: Theme.text-2; }
+                Label { text: ReportData.website; horizontal-stretch: 1; overflow: elide; }
+                Label { text: "仅本机显示，不随图片导出"; color: Theme.text-2; style: Theme.caption; }
+            }
             if ReportData.notice != "": HorizontalLayout {
                 alignment: start;
                 Rectangle {

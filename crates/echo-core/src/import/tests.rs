@@ -50,6 +50,7 @@ fn seed_source() -> Db {
     write(
         &mut db,
         FlushBatch {
+            web: vec![],
             focus: vec![
                 focus(a, datetime!(2026-12-11 09:00), datetime!(2026-12-11 09:30)),
                 focus(a, datetime!(2026-12-11 09:30), datetime!(2026-12-11 10:00)),

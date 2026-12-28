@@ -223,6 +223,7 @@ pub struct SysEvent {
 /// daemon 每次落盘（每 60 秒、锁屏、睡眠、退出）交给 [`crate::Db::write_batch`] 的数据，一个事务写完。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlushBatch {
+    pub web: Vec<crate::web::Visit>,
     pub focus: Vec<FocusSpan>,
     pub presence: Vec<PresenceSpan>,
     /// 同一 (minute_ts, app_id) 可以出现多次，写入时累加
@@ -234,7 +235,8 @@ pub struct FlushBatch {
 
 impl FlushBatch {
     pub fn is_empty(&self) -> bool {
-        self.focus.is_empty()
+        self.web.is_empty()
+            && self.focus.is_empty()
             && self.presence.is_empty()
             && self.input.is_empty()
             && self.key_hours.is_empty()
@@ -243,6 +245,7 @@ impl FlushBatch {
     }
 
     pub fn clear(&mut self) {
+        self.web.clear();
         self.focus.clear();
         self.presence.clear();
         self.input.clear();

@@ -1,0 +1,9 @@
+{
+  "name": "com.jdysw.echo",
+  "description": "Echo Browser Host",
+  "type": "stdio",
+  "path": "..\\EchoBrowserHost.exe",
+  "allowed_extensions": [
+    "web@echo.jdysw"
+  ]
+}
