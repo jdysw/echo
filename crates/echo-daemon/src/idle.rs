@@ -95,10 +95,10 @@ fn same_source(source: &str, exe: &str, id: Option<&str>) -> bool {
     // 传统桌面程序可能只公开 exe 名或浏览器的注册标识。
     source.eq_ignore_ascii_case(exe)
         || id.is_some_and(|v| v.eq_ignore_ascii_case(source))
-        || matches!(
-            (exe, source),
-            ("chrome.exe", "Chrome") | ("msedge.exe", "MSEdge") | ("firefox.exe", "Firefox")
-        )
+        || (exe.eq_ignore_ascii_case("chrome.exe") && source.eq_ignore_ascii_case("Chrome"))
+        || (exe.eq_ignore_ascii_case("msedge.exe") && source.eq_ignore_ascii_case("MSEdge"))
+        || (exe.eq_ignore_ascii_case("firefox.exe") && source.eq_ignore_ascii_case("Firefox"))
+        || (exe.eq_ignore_ascii_case("ego.exe") && source.eq_ignore_ascii_case("egolite"))
 }
 
 fn fullscreen(hwnd: HWND) -> bool {
@@ -187,6 +187,9 @@ mod tests {
         assert!(!same_source("Chrome", "code.exe", None));
         assert!(!same_source("music.exe", "music.exe.bak", None));
         assert!(same_source("Chrome", "chrome.exe", None));
+        assert!(same_source("egolite", "ego.exe", None));
+        assert!(same_source("EgoLite", "ego.exe", None));
+        assert!(!same_source("egolite", "code.exe", None));
         assert!(same_source("PLAYER.EXE", "player.exe", None));
         assert!(same_source(
             "Package!Player",
