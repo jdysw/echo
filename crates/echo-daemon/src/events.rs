@@ -122,6 +122,7 @@ impl Daemon {
             self.rec.set_foreground(None, now);
             // 排除期间按住的键和未满一格的滚轮余量不带去下一个应用
             self.input.reset();
+            self.gamepad.reset();
             return false;
         }
         let key = path.to_lowercase();
@@ -154,6 +155,7 @@ impl Daemon {
                 let cut = self.commit_point(now);
                 self.rec.set_locked(true, cut);
                 self.input.reset();
+                self.gamepad.reset();
                 self.flush(now, now);
                 self.run_reminders(now);
                 self.on_ritual_event(SessionEvent::Lock);
@@ -161,6 +163,7 @@ impl Daemon {
             WTS_SESSION_UNLOCK => {
                 self.rec.push_event(SysEventKind::Unlock, now);
                 self.input.reset();
+                self.gamepad.reset();
                 self.rec.set_locked(false, now);
                 if self.config.record.keyboard_hook {
                     self.sync_keyboard_backend(true);
@@ -179,6 +182,7 @@ impl Daemon {
         self.rec.set_display_off(off, cut);
         if off {
             self.input.reset();
+            self.gamepad.reset();
             self.flush(now, now);
         } else {
             self.sync_foreground();
@@ -193,11 +197,13 @@ impl Daemon {
                 let cut = self.commit_point(now);
                 self.rec.set_sleeping(true, cut);
                 self.input.reset();
+                self.gamepad.reset();
                 self.flush(now, now);
             }
             PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND if self.rec.is_sleeping() => {
                 self.rec.push_event(SysEventKind::Wake, now);
                 self.input.reset();
+                self.gamepad.reset();
                 self.rec.set_sleeping(false, now);
                 if self.config.record.keyboard_hook {
                     self.sync_keyboard_backend(true);
@@ -227,6 +233,7 @@ impl Daemon {
         let _ = self.db.meta_set(META_PAUSE, &until.to_string());
         self.rec.set_paused(true, now);
         self.input.reset();
+        self.gamepad.reset();
         self.flush(now, now);
         self.refresh_tray(now);
         echo_core::log_info!("暂停记录到 {until}");
@@ -309,6 +316,7 @@ impl Daemon {
             if fg_excluded {
                 self.rec.set_foreground(None, now_unix());
                 self.input.reset();
+                self.gamepad.reset();
             } else {
                 keep_foreground = self.rec.current_app().is_some();
             }
@@ -330,6 +338,7 @@ impl Daemon {
         self.apps.clear();
         self.rec.reset_data(now);
         self.input.reset();
+        self.gamepad.reset();
         // 提醒状态也随数据一起清零（暂停期间可能又写回了旧状态，所以不从库里读）
         self.scheduler = crate::scheduler::Scheduler::default();
         let _ = self.scheduler.state.save(self.db.conn());

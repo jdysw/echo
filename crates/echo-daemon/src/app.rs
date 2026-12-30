@@ -24,6 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::foreground::Hook;
+use crate::gamepad::GamepadTracker;
 use crate::input::InputTracker;
 use crate::pipe::PipeServer;
 use crate::recorder::Recorder;
@@ -43,6 +44,7 @@ pub(crate) fn config_stamp(path: &Path) -> Option<(SystemTime, u64)> {
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_UWP: usize = 2;
+pub const TIMER_GAMEPAD: usize = 3;
 const TICK_MS: u32 = 5_000;
 const FLUSH_SECS: i64 = 60;
 /// 消息循环静默超过这么多秒，说明系统挂起过（例如现代待机没有发 PBT_APMSUSPEND）
@@ -66,6 +68,7 @@ pub struct Daemon {
     pub tz: daytime::ConfiguredTz<Win32Tz>,
     pub rec: Recorder,
     pub input: InputTracker,
+    pub gamepad: GamepadTracker,
     /// 小写 exe 路径 → app_id（只缓存没被排除的应用）
     pub apps: HashMap<String, AppId>,
     pub tray: Tray,
@@ -112,6 +115,7 @@ impl Daemon {
             config_path,
             config_stamp,
             input: InputTracker::default(),
+            gamepad: GamepadTracker::new(),
             apps: HashMap::new(),
             tray: Tray::new(hwnd),
             pipe: None,
@@ -199,6 +203,7 @@ impl Daemon {
         self.scheduler = Scheduler::load(&self.db);
 
         self.sync_foreground();
+        self.poll_gamepad();
         self.flush(now, now);
         self.refresh_tray(now);
 
@@ -225,7 +230,32 @@ impl Daemon {
         if !self.rec.is_recording() || self.rec.is_away() {
             return now;
         }
-        self.rec.cut_at(idle::last_input_ts(now), now)
+        let last = idle::last_input_ts(now).max(self.gamepad.last_input_ts());
+        self.rec.cut_at(last, now)
+    }
+
+    pub fn poll_gamepad(&mut self) {
+        let idle_secs = i64::from(self.config.record.idle_secs());
+        let Daemon {
+            hwnd,
+            gamepad,
+            rec,
+            tz,
+            ..
+        } = self;
+        gamepad.poll(*hwnd, rec, tz, idle_secs);
+    }
+
+    pub fn probe_gamepad(&mut self) {
+        let idle_secs = i64::from(self.config.record.idle_secs());
+        let Daemon {
+            hwnd,
+            gamepad,
+            rec,
+            tz,
+            ..
+        } = self;
+        gamepad.probe(*hwnd, rec, tz, idle_secs);
     }
 
     fn watching(&self) -> bool {
@@ -243,6 +273,7 @@ impl Daemon {
             echo_core::log_info!("检测到 {} 秒的挂起，按睡眠处理", now - last);
             self.rec.interrupt(last, now);
             self.input.reset();
+            self.gamepad.reset();
             self.sync_foreground();
         }
     }
@@ -372,7 +403,8 @@ impl Daemon {
         }
 
         if self.rec.is_recording() {
-            let last = idle::last_input_ts(now);
+            self.probe_gamepad();
+            let last = idle::last_input_ts(now).max(self.gamepad.last_input_ts());
             let elapsed = now - last;
             let threshold = self.config.record.idle_secs() as i64;
             if self.rec.is_away() {
@@ -453,6 +485,7 @@ impl Daemon {
         self.rec.set_sleeping(true, cut);
         self.flush(now, now);
         self.tray.remove();
+        self.gamepad.stop(self.hwnd);
         unsafe {
             KillTimer(self.hwnd, TIMER_TICK);
             KillTimer(self.hwnd, TIMER_UWP);

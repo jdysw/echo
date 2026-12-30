@@ -898,8 +898,10 @@ mod tests {
         assert!(!r.is_excluded_path(r"C:\Windows\notepad.exe"));
         assert!(!r.is_excluded_path(""));
 
-        let mut r = Record::default();
-        r.excluded_paths = vec!["C:\\".into()];
+        let mut r = Record {
+            excluded_paths: vec!["C:\\".into()],
+            ..Default::default()
+        };
         assert!(r.is_excluded_path(r"c:\windows\notepad.exe"));
         assert!(!r.is_excluded_path(r"D:\other\a.exe"));
         r.excluded_paths = vec!["C:".into()];
