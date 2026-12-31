@@ -803,7 +803,7 @@ fn refresh_autostart(ui: &AppWindow) {
 /// 值为带引号的 `EchoDaemon.exe` 完整路径（与安装脚本写入的格式一致）。
 mod autostart {
     use std::io;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
@@ -815,16 +815,31 @@ mod autostart {
     const VALUE_NAME: &str = "Echo";
     const ERROR_FILE_NOT_FOUND: u32 = 2;
 
-    /// 与 Echo.exe 同目录的 EchoDaemon.exe。
+    /// 与 Echo.exe 同目录的 EchoDaemon.exe（Scoop 环境下规范化为 `current\EchoDaemon.exe`）。
     pub fn daemon_path() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.join("EchoDaemon.exe"))
+        let dir = echo_core::paths::stable_install_dir(exe.parent()?);
+        Some(dir.join("EchoDaemon.exe"))
     }
 
-    pub fn is_enabled() -> bool {
+    fn normalize_path(raw: &str) -> String {
+        let s = raw.trim().trim_matches('"').trim();
+        let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+        s.replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    }
+
+    pub(super) fn matches_daemon_path(reg_value: &str, expected: &Path) -> bool {
+        let a = normalize_path(reg_value);
+        let b = normalize_path(&expected.to_string_lossy());
+        !a.is_empty() && a == b
+    }
+
+    fn read_run_value() -> Option<String> {
         let (key, name) = (wide(RUN_KEY), wide(VALUE_NAME));
         let mut size: u32 = 0;
-        // SAFETY: 只查询是否存在和大小，不传缓冲区
+        // SAFETY: 只查询是否存在和所需字节数，不传缓冲区
         let status = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -836,7 +851,34 @@ mod autostart {
                 &mut size,
             )
         };
-        status == 0
+        if status != 0 || size < 2 {
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        // SAFETY: buf 容量至少为 size 字节，由 RegGetValueW 写入 UTF-16 字符串
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+
+    pub fn is_enabled() -> bool {
+        let Some(expected) = daemon_path() else {
+            return false;
+        };
+        read_run_value().is_some_and(|v| matches_daemon_path(&v, &expected))
     }
 
     pub fn set(on: bool) -> io::Result<()> {
@@ -944,6 +986,24 @@ mod tests {
     fn idle_options() {
         assert_eq!(idle_index(5), 1);
         assert_eq!(idle_index(7), -1);
+    }
+
+    #[test]
+    fn autostart_path_matching_handles_quotes_case_and_other_installs() {
+        let scoop = Path::new(r"D:\Scoop\apps\echo\current\EchoDaemon.exe");
+        assert!(autostart::matches_daemon_path(
+            r#""d:/scoop/apps/echo/current/echodaemon.exe""#,
+            scoop
+        ));
+        assert!(autostart::matches_daemon_path(
+            r"D:\Scoop\apps\echo\current\EchoDaemon.exe",
+            scoop
+        ));
+        assert!(!autostart::matches_daemon_path(
+            r#""C:\Users\me\AppData\Local\Programs\Echo\EchoDaemon.exe""#,
+            scoop
+        ));
+        assert!(!autostart::matches_daemon_path("", scoop));
     }
 
     #[test]

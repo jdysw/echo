@@ -7,7 +7,7 @@
 //! ```
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 覆盖数据目录的环境变量。
 pub const DATA_DIR_ENV: &str = "ECHO_DATA_DIR";
@@ -75,6 +75,35 @@ pub fn ensure_dirs() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 判断给定程序目录是否由 Scoop 管理。
+/// 同时兼容新版/衍生版 Scoop（`scoop-manifest.json` / `scoop-install.json`）
+/// 与官方 Scoop（`manifest.json` + `install.json`）。
+pub fn is_scoop_dir(dir: &Path) -> bool {
+    dir.join("scoop-manifest.json").exists()
+        || dir.join("scoop-install.json").exists()
+        || (dir.join("manifest.json").exists() && dir.join("install.json").exists())
+}
+
+/// 判断当前可执行文件是否位于 Scoop 管理的安装目录中。
+pub fn is_scoop_install() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(is_scoop_dir))
+        .unwrap_or(false)
+}
+
+/// 将 Scoop 版本目录（如 `apps\echo\0.4.0`）规范化为稳定的 `apps\echo\current` 目录，
+/// 确保开机启动注册表项在 `scoop update echo` 后依然有效。
+pub fn stable_install_dir(dir: &Path) -> PathBuf {
+    if is_scoop_dir(dir)
+        && let Some(current) = dir.parent().map(|p| p.join("current"))
+        && current.is_dir()
+    {
+        return current;
+    }
+    dir.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,5 +115,36 @@ mod tests {
         assert!(a.starts_with('.'));
         assert_eq!(a, suffix_for(r"d:\echo-demo\"));
         assert_ne!(a, suffix_for(r"D:\Echo-demo2"));
+    }
+
+    #[test]
+    fn scoop_install_dir_normalizes_to_current() {
+        let root = std::env::temp_dir().join(format!("echo-scoop-test-{}", std::process::id()));
+        let ver = root.join("0.4.0");
+        let cur = root.join("current");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&ver).unwrap();
+
+        // 非 Scoop 目录原样返回
+        assert!(!is_scoop_dir(&ver));
+        assert_eq!(stable_install_dir(&ver), ver);
+
+        // 官方 Scoop（manifest.json + install.json），无 current 目录时保持原路径
+        std::fs::write(ver.join("manifest.json"), "{}").unwrap();
+        assert!(!is_scoop_dir(&ver));
+        std::fs::write(ver.join("install.json"), "{}").unwrap();
+        assert!(is_scoop_dir(&ver));
+        assert_eq!(stable_install_dir(&ver), ver);
+
+        // 存在 current 目录时规范化为 current
+        std::fs::create_dir_all(&cur).unwrap();
+        assert_eq!(stable_install_dir(&ver), cur);
+
+        // scoop-manifest.json 形式，且已在 current 目录内时保持幂等
+        std::fs::write(cur.join("scoop-manifest.json"), "{}").unwrap();
+        assert!(is_scoop_dir(&cur));
+        assert_eq!(stable_install_dir(&cur), cur);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
