@@ -101,7 +101,8 @@ Source: "..\extensions\echo-web\*.json"; DestDir: "{app}\echo-web"; Flags: ignor
 Source: "..\extensions\echo-web\Register.ps1"; DestDir: "{app}\echo-web"; Flags: ignoreversion
 Source: "{#BuildDir}\{#DaemonExe}";        DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\{#AppExe}";           DestDir: "{app}"; Flags: ignoreversion
-Source: "THIRD-PARTY-NOTICES.txt";         DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE";                       DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 ; 开始菜单快捷方式带 AUMID，Toast 通知依赖它

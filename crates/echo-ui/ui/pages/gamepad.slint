@@ -53,7 +53,6 @@ export global GamepadData {
     in-out property <string> range-label;
 
     in-out property <float> total-buttons;
-    in-out property <string> buttons-line;
 
     in-out property <[GamepadControl]> controls;
     in-out property <[GamepadZoneStat]> left-zones;
@@ -69,17 +68,14 @@ export global GamepadData {
     in-out property <int> lstick-decimals;
     in-out property <string> lstick-unit: "m";
     in-out property <string> lstick-detail;
-    in-out property <string> lstick-line;
 
     in-out property <float> rstick-distance;
     in-out property <int> rstick-decimals;
     in-out property <string> rstick-unit: "m";
     in-out property <string> rstick-detail;
-    in-out property <string> rstick-line;
 
     in-out property <float> triggers;
     in-out property <string> triggers-detail;
-    in-out property <string> triggers-line;
 
     in-out property <[GamepadAppRow]> apps;
 
@@ -141,7 +137,7 @@ component ZoneItem inherits VerticalLayout {
         if root.zone.sub != "": Label {
             text: root.zone.sub;
             style: Theme.caption;
-            color: Theme.text-3;
+            color: Theme.text-2;
         }
     }
 }
@@ -244,7 +240,7 @@ component TopButtonsCard inherits Card {
         Label {
             text: item.share;
             style: Theme.caption;
-            color: Theme.text-3;
+            color: Theme.text-2;
             horizontal-alignment: right;
             min-width: 40px;
         }
@@ -314,7 +310,7 @@ component GamepadAppsCard inherits Card {
         Label {
             text: app.detail;
             style: Theme.caption;
-            color: Theme.text-3;
+            color: Theme.text-2;
             horizontal-alignment: right;
             min-width: 112px;
         }
@@ -399,7 +395,7 @@ export component GamepadPage {
                     }
                 }
                 Label {
-                    text: GamepadData.buttons-line;
+                    text: GamepadData.top-button;
                     style: Theme.caption;
                     color: Theme.text-2;
                     horizontal-alignment: right;
@@ -409,7 +405,7 @@ export component GamepadPage {
 
         if !GamepadData.loading && !GamepadData.has-data: EmptyState {
             title: "这段时间手柄在歇着";
-            message: "连上手柄玩一会儿，按键热力图和摇杆行程就会一点点亮起来";
+            message: "连接支持 XInput 的手柄，操作后即可查看统计。";
             animate: root.active;
         }
 
@@ -425,9 +421,14 @@ export component GamepadPage {
                     style: Theme.heading;
                     horizontal-stretch: 1;
                 }
+                Label {
+                    text: "按键标识";
+                    style: Theme.caption;
+                    color: Theme.text-2;
+                }
                 SegmentedControl {
                     items: ["Xbox", "PS", "Switch"];
-                    segment-width: 58px;
+                    segment-width: max(64px, 4.4 * Theme.body.size);
                     current-index <=> GamepadData.layout-preset;
                     changed(i) => { GamepadData.layout-changed(i); }
                 }
@@ -471,16 +472,11 @@ export component GamepadPage {
                     y: (parent.height - self.height) / 2;
                 }
                 Label {
-                    text: "只统计按键次数与摇杆行程，不记录按键顺序（支持 XInput 手柄）";
+                    text: "仅统计 XInput 手柄的按键次数和估算的摇杆行程，不保存按键顺序";
                     style: Theme.caption;
                     color: Theme.text-2;
                     horizontal-stretch: 1;
                     overflow: elide;
-                }
-                Label {
-                    text: GamepadData.top-button;
-                    style: Theme.caption;
-                    color: Theme.text-2;
                 }
             }
         }
@@ -508,7 +504,6 @@ export component GamepadPage {
                     decimals: GamepadData.lstick-decimals;
                     unit: GamepadData.lstick-unit;
                     detail: GamepadData.lstick-detail;
-                    line: GamepadData.lstick-line;
                     grow: root.grow;
                 }
                 VDivider { }
@@ -519,7 +514,6 @@ export component GamepadPage {
                     decimals: GamepadData.rstick-decimals;
                     unit: GamepadData.rstick-unit;
                     detail: GamepadData.rstick-detail;
-                    line: GamepadData.rstick-line;
                     grow: root.grow;
                 }
                 VDivider { }
@@ -529,7 +523,6 @@ export component GamepadPage {
                     value: GamepadData.triggers;
                     unit: "次";
                     detail: GamepadData.triggers-detail;
-                    line: GamepadData.triggers-line;
                     grow: root.grow;
                 }
             }

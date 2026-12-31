@@ -238,7 +238,7 @@ export component GamepadHeatmap inherits Rectangle {
                 border-radius: self.width / 2;
                 border-width: 1px;
                 border-color: cap.parent-level >= 3
-                    ? Theme.on-accent.with-alpha(0.35)
+                    ? Theme.heat-ink(cap.parent-level).with-alpha(0.35)
                     : Theme.border-strong;
             }
 
@@ -247,11 +247,15 @@ export component GamepadHeatmap inherits Rectangle {
                 width: parent.width - 2px;
                 height: parent.height;
                 text: ctrl.label;
-                font-size: (ctrl.w <= 0.9 || ctrl.h <= 0.8) ? 10px : Theme.caption.size;
+                property <bool> symbol: ctrl.label == "△" || ctrl.label == "○"
+                    || ctrl.label == "□" || ctrl.label == "×";
+                font-family: self.symbol ? "Segoe UI Symbol" : Theme.font-family;
+                font-size: ctrl.w <= 0.9 || ctrl.h <= 0.8 ? 11px
+                    : self.symbol ? parent.height * 0.79
+                    : ctrl.round && !ctrl.stick ? min(parent.height * 0.75, Theme.heading.size)
+                    : Theme.caption.size;
                 font-weight: Theme.weight-semibold;
-                color: cap.parent-level >= 3 ? Theme.on-accent
-                    : cap.parent-level == 0 ? Theme.text-2
-                    : Theme.text;
+                color: Theme.heat-ink(cap.parent-level);
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 overflow: elide;

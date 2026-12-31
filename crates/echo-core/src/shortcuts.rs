@@ -110,6 +110,7 @@ const NAMED_KEYS: &[(&str, u8)] = &[
 /// 手动输入白名单时的常见别名映射，最终统一规范化为 `NAMED_KEYS` 里的标准名。
 const KEY_ALIASES: &[(&str, &str)] = &[
     ("BS", "Backspace"),
+    ("NumpadPlus", "NumpadAdd"),
     ("Return", "Enter"),
     ("Escape", "Esc"),
     ("PageUp", "PgUp"),
@@ -141,13 +142,7 @@ fn is_shift_only_key(vk: u8) -> bool {
 }
 
 fn valid_mods_for_vk(mods: u8, vk: u8) -> bool {
-    if mods & (MOD_CTRL | MOD_ALT | MOD_WIN) != 0 {
-        true
-    } else if mods == MOD_SHIFT {
-        is_shift_only_key(vk)
-    } else {
-        false
-    }
+    mods & (MOD_CTRL | MOD_ALT | MOD_WIN) != 0 || (mods == MOD_SHIFT && is_shift_only_key(vk))
 }
 
 /// 判断 `(mods, vk)` 是否可作为有效组合键统计（零分配，供 daemon 热路径调用）。
@@ -166,7 +161,7 @@ pub fn format_combo(mods: u8, vk: u8) -> Option<String> {
     if !valid_mods_for_vk(mods, vk) {
         return None;
     }
-    let mut name = String::new();
+    let mut name = String::with_capacity(20);
     for (label, bit) in MODIFIER_NAMES {
         if mods & bit != 0 {
             name.push_str(label);
@@ -176,12 +171,8 @@ pub fn format_combo(mods: u8, vk: u8) -> Option<String> {
     match vk {
         b'A'..=b'Z' | b'0'..=b'9' => name.push(vk as char),
         0x70..=0x87 => {
-            name.push('F');
-            let n = vk - 0x6f;
-            if n >= 10 {
-                name.push((b'0' + n / 10) as char);
-            }
-            name.push((b'0' + n % 10) as char);
+            use std::fmt::Write;
+            write!(name, "F{}", vk - 0x6f).ok()?;
         }
         _ => {
             let &(label, _) = NAMED_KEYS.iter().find(|&&(_, code)| code == vk)?;
@@ -201,16 +192,19 @@ pub struct Shortcut {
 impl Shortcut {
     /// 规范化大小写和修饰键顺序。只允许最后一项是主键。
     pub fn parse(s: &str) -> Option<Self> {
-        let (prefix, key) = s.rsplit_once('+')?;
-        let modifiers = [
-            ("Win", MOD_WIN),
-            ("Ctrl", MOD_CTRL),
-            ("Alt", MOD_ALT),
-            ("Shift", MOD_SHIFT),
-        ];
+        let text = s.trim();
+        let (prefix, key) = if let Some(prefix) = text.strip_suffix('+') {
+            let (prefix, key) = prefix.rsplit_once('+')?;
+            if !key.trim().eq_ignore_ascii_case("numpad") {
+                return None;
+            }
+            (prefix, "NumpadAdd")
+        } else {
+            text.rsplit_once('+')?
+        };
         let mut mods = 0;
         for m in prefix.split('+') {
-            let &(_, bit) = modifiers
+            let &(_, bit) = MODIFIER_NAMES
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(m.trim()))?;
             if mods & bit != 0 {
@@ -218,42 +212,30 @@ impl Shortcut {
             }
             mods |= bit;
         }
-        if mods == 0 {
-            return None;
-        }
-        let mut name = String::new();
-        for (n, bit) in modifiers {
-            if mods & bit != 0 {
-                name.push_str(n);
-                name.push('+');
-            }
-        }
         let key = key.trim().to_ascii_uppercase();
         let vk = if let [b'A'..=b'Z' | b'0'..=b'9'] = key.as_bytes() {
-            name.push_str(&key);
             key.as_bytes()[0]
         } else if let Some(n) = key.strip_prefix('F') {
             let i = n.parse::<u8>().ok()?;
             if !(1..=24).contains(&i) || n.starts_with('0') {
                 return None;
             }
-            name.push_str(&key);
             0x6f + i
         } else {
             let resolved = KEY_ALIASES
                 .iter()
                 .find(|(alias, _)| alias.eq_ignore_ascii_case(&key))
                 .map_or(key.as_str(), |&(_, canonical)| canonical);
-            let &(label, code) = NAMED_KEYS
+            let &(_, code) = NAMED_KEYS
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(resolved))?;
-            name.push_str(label);
             code
         };
-        if !valid_mods_for_vk(mods, vk) {
-            return None;
-        }
-        Some(Self { mods, vk, name })
+        Some(Self {
+            mods,
+            vk,
+            name: format_combo(mods, vk)?,
+        })
     }
 }
 
@@ -273,6 +255,28 @@ pub(crate) fn deserialize_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<St
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn all_capturable_combos_roundtrip() {
+        for mods in 0..=15 {
+            for vk in 0..=255 {
+                let combo = format_combo(mods, vk);
+                assert_eq!(is_capturable(mods, vk), combo.is_some());
+                if let Some(name) = combo {
+                    let parsed = Shortcut::parse(&name).unwrap();
+                    assert_eq!((parsed.mods, parsed.vk, parsed.name), (mods, vk, name));
+                }
+            }
+        }
+        assert_eq!(
+            Shortcut::parse("Ctrl+Numpad+").unwrap().name,
+            "Ctrl+NumpadAdd"
+        );
+        assert_ne!(
+            Shortcut::parse("Ctrl+Numpad1").unwrap().vk,
+            Shortcut::parse("Ctrl+1").unwrap().vk
+        );
+    }
 
     #[test]
     fn shortcuts_preserve_defaults_and_canonicalize_user_lists() {

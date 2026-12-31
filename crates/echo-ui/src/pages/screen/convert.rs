@@ -122,6 +122,14 @@ fn legend(v: &[LegendItem]) -> ModelRc<ScreenLegendItem> {
     )
 }
 
+/// 窄色块里保留产品名，完整名称仍用于读屏、悬停和应用详情。
+fn compact_name(name: &str) -> &str {
+    ["Microsoft ", "Google ", "Windows "]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name)
+}
+
 /// 拼图块 + 已算好的像素位置。区域尺寸还没回报（没有位置）时每块先给 0 大小，
 /// 让界面先建出拼图区域并回报实际宽高。
 pub fn treemap(
@@ -138,13 +146,14 @@ pub fn treemap(
             ScreenTreemapBlock {
                 app_id: b.app_id.map(id).unwrap_or(0),
                 name: b.name.as_str().into(),
+                compact_name: compact_name(&b.name).into(),
                 duration: b.duration.as_str().into(),
                 percent: b.percent.as_str().into(),
                 x: r.x,
                 y: r.y,
                 width: r.w,
                 height: r.h,
-                other: b.other,
+                other: b.app_id.is_none(),
                 has_icon: icon.is_some(),
                 icon: icon.unwrap_or_default(),
             }
@@ -193,8 +202,8 @@ pub fn apply_view(d: &ScreenData, v: &ScreenView, old: &ScreenView) {
     if v.legend != old.legend {
         d.set_legend(legend(&v.legend));
     }
-    if v.treemap_quip != old.treemap_quip {
-        d.set_treemap_quip(v.treemap_quip.as_str().into());
+    if v.treemap_summary != old.treemap_summary {
+        d.set_treemap_summary(v.treemap_summary.as_str().into());
     }
 }
 

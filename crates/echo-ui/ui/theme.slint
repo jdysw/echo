@@ -1,7 +1,7 @@
 // Echo 设计 token（docs/DESIGN.md 第 1–3、7、8 节）。
 //
 // 规则：整个界面只有这个文件里出现字面色值。页面和组件一律通过 `Theme.xxx` 取值。
-// Rust 侧只写 4 个输入属性：`dark`、`accent-preset`、`system-reduce-motion`、`font-family`（见 src/theme.rs）。
+// Rust 写入外观设置与系统偏好，统一由 Theme 派生各组件的语义色。
 
 /// 一档文字样式（字号 / 行高 / 字重）。
 export struct TextStyle {
@@ -42,6 +42,10 @@ export global Theme {
     in-out property <color> custom-accent-color: #F27A3E;
     /// 自定义强调色过亮时为 true，按钮上的文字改用深色保证对比度。
     in-out property <bool> custom-accent-dark-text: false;
+    in property <color> custom-fill-light;
+    in property <color> custom-fill-dark;
+    in property <color> custom-ink-light;
+    in property <color> custom-ink-dark;
     /// 系统「动画效果」关闭时为 true：去掉位移类动画，只保留淡入淡出。
     in-out property <bool> system-reduce-motion: false;
     in-out property <bool> preview-reduce-motion: false;
@@ -126,13 +130,13 @@ export global Theme {
         },
     ];
     property <AccentSet> custom-accent-set: {
-        accent: custom-accent-color,
-        strong: custom-accent-color.darker(0.22),
-        soft: custom-accent-color.mix(canvas-light, 0.88),
-        accent-dark: custom-accent-color.brighter(0.08),
-        strong-dark: custom-accent-color.mix(canvas-light, 0.35),
-        soft-dark: custom-accent-color.mix(canvas-dark, 0.80),
-        on-accent: custom-accent-dark-text ? canvas-dark : white,
+        accent: custom-fill-light,
+        strong: custom-ink-light,
+        soft: custom-fill-light.mix(canvas-light, 0.10),
+        accent-dark: custom-fill-dark,
+        strong-dark: custom-ink-dark,
+        soft-dark: custom-fill-dark.mix(canvas-dark, 0.18),
+        on-accent: (dark || custom-accent-dark-text) ? #000000 : white,
     };
     property <AccentSet> current-accent: use-custom-accent
         ? custom-accent-set
@@ -147,8 +151,8 @@ export global Theme {
     /// 强调色填充上的文字颜色
     out property <color> on-accent: current-accent.on-accent;
     /// 主按钮悬停加深 6%、按下加深 12%（深色模式反过来提亮）
-    out property <color> accent-hover: dark ? accent.brighter(0.06) : accent.darker(0.064);
-    out property <color> accent-pressed: dark ? accent.brighter(0.12) : accent.darker(0.136);
+    out property <color> accent-hover: use-custom-accent ? accent.mix((dark || custom-accent-dark-text) ? white : #000000, 0.93) : dark ? accent.brighter(0.06) : accent.darker(0.064);
+    out property <color> accent-pressed: use-custom-accent ? accent.mix((dark || custom-accent-dark-text) ? white : #000000, 0.87) : dark ? accent.brighter(0.12) : accent.darker(0.136);
     /// 「底唇」：主按钮、选中块下沿那一道更深的实色边（多邻国式的按压手感）
     out property <color> accent-lip: dark ? accent.darker(0.32) : accent.darker(0.22);
     /// 选中块的描边（浅色底上的一圈淡强调色）
@@ -172,17 +176,17 @@ export global Theme {
         data[mod(mod(app-id, 8) + 8, 8)]
     }
 
-    /// 数据色块悬停时略微提亮，让可点击的块有反馈。
-    public pure function data-color-hover(app-id: int) -> color {
-        data-color(app-id).brighter(0.12)
-    }
-
-    /// 数据色块上的文字：8 个数据色都是中间调，统一用深墨，浅色和深色模式下都清晰。
-    out property <color> on-data: #1F1D1B;
-
     /// 热力图 5 档（0 = 无数据，4 = 最多），从 surface-2 渐变到 accent。
     public pure function heat-color(level: int) -> color {
         level <= 0 ? surface-2 : level >= 4 ? accent : accent.mix(surface-2, 0.25 * level)
+    }
+
+    /// 根据实际的键帽底色选字色。不同配色下中间档位的明度差别很大。
+    pure callback contrast-ink(color) -> color;
+    property <[color]> heat-inks: [text-2, contrast-ink(heat-color(1)), contrast-ink(heat-color(2)),
+        contrast-ink(heat-color(3)), contrast-ink(heat-color(4))];
+    public pure function heat-ink(level: int) -> color {
+        heat-inks[clamp(level, 0, 4)]
     }
 
     // ------------------------------------------------------------ 1.4 状态色

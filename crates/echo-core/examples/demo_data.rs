@@ -56,6 +56,27 @@ impl Rng {
         }
         (mean * self.range(0.5, 1.5) + self.f()).floor() as i64
     }
+    /// 按累计权重分配整数次数，保证分布总和与分钟统计完全一致。
+    fn distribute<T: Copy>(&mut self, total: i64, profile: &[(T, f64)]) -> Vec<(T, i64)> {
+        let weights: Vec<_> = profile
+            .iter()
+            .map(|&(key, w)| (key, w * self.range(0.85, 1.15)))
+            .collect();
+        let sum: f64 = weights.iter().map(|(_, w)| w).sum();
+        let mut cumulative = 0.0;
+        let mut assigned = 0;
+        weights
+            .into_iter()
+            .map(|(key, weight)| {
+                cumulative += weight;
+                let target = (total as f64 * cumulative / sum).round() as i64;
+                let count = target - assigned;
+                assigned = target;
+                (key, count)
+            })
+            .collect()
+    }
+
     fn pick<'a, T>(&mut self, items: &'a [(T, f64)]) -> &'a T {
         let total: f64 = items.iter().map(|(_, w)| w).sum();
         let mut x = self.f() * total;
@@ -587,7 +608,7 @@ impl Gen<'_> {
         };
         let mut batch = FlushBatch::default();
         // (小时, 类型) → 按键数，最后再按类型的键码分布拆开
-        let mut hour_keys: HashMap<(i64, Kind), f64> = HashMap::new();
+        let mut hour_keys: HashMap<(i64, Kind), i64> = HashMap::new();
         // 小时 → 手柄按键数（游戏时段模拟手柄游玩）
         let mut hour_gamepad: HashMap<i64, (i64, i64, i64)> = HashMap::new();
         // 用来算快捷键：每类应用的分钟数、切换次数
@@ -666,8 +687,7 @@ impl Gen<'_> {
         // 按小时拆键码
         for ((hour_ts, kind), keys) in hour_keys {
             let profile = &self.profiles[&kind];
-            for &(vk, w) in profile {
-                let n = (keys * w * self.rng.range(0.85, 1.15)).round() as i64;
+            for (vk, n) in self.rng.distribute(keys, profile) {
                 if n > 0 {
                     batch.key_hours.push(KeyHourCount {
                         hour_ts,
@@ -711,8 +731,7 @@ impl Gen<'_> {
                 });
             }
             if non_trigger > 0 {
-                for &(btn, w) in GP_PROFILE {
-                    let n = (non_trigger as f64 * w * self.rng.range(0.8, 1.2)).round() as i64;
+                for (btn, n) in self.rng.distribute(non_trigger, GP_PROFILE) {
                     if n > 0 {
                         batch.gamepad_button_hours.push(GamepadButtonHourCount {
                             hour_ts,
@@ -788,7 +807,7 @@ impl Gen<'_> {
     fn input(
         &mut self,
         batch: &mut FlushBatch,
-        hour_keys: &mut HashMap<(i64, Kind), f64>,
+        hour_keys: &mut HashMap<(i64, Kind), i64>,
         hour_gamepad: &mut HashMap<i64, (i64, i64, i64)>,
         app_id: AppId,
         kind: Kind,
@@ -819,7 +838,7 @@ impl Gen<'_> {
                 self.stats.keys += counts.keys;
                 *hour_keys
                     .entry((daytime::local_hour_floor(m, &self.tz), kind))
-                    .or_default() += counts.keys as f64;
+                    .or_default() += counts.keys;
                 batch.input.push(InputMinute {
                     minute_ts: m,
                     app_id,

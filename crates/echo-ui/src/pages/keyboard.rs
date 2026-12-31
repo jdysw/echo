@@ -4,9 +4,9 @@
 //! 合并 daemon 未落盘的增量，整理成 [`view::KeyboardView`]，再用 `slint::invoke_from_event_loop`
 //! 交回界面线程写入 `KeyboardData`。隐私：只有「键码 × 小时」的计数，没有内容和顺序。
 
-pub(super) mod data;
+mod data;
 mod layout;
-pub(super) mod view;
+mod view;
 #[cfg(test)]
 mod view_tests;
 
@@ -18,10 +18,10 @@ use echo_core::config::KeyboardLayout;
 use echo_core::convert;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use super::input_stats::{self, Period};
 use super::sync_model;
 use crate::app::AppCtx;
 use crate::{AppWindow, KeyboardData, KeyboardHour, KeyboardKey, KeyboardShortcut, Page, Router};
-use view::Period;
 
 struct KeyboardState {
     anchor: Cell<Option<time::Date>>,
@@ -148,7 +148,7 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
                 let layout = KeyboardLayout::from_index(i.max(0) as usize);
                 if !state
                     .ctx
-                    .try_update_config(|c| c.appearance.keyboard_layout = layout)
+                    .update_config(|c| c.appearance.keyboard_layout = layout)
                 {
                     if let Some(ui) = state.ui.upgrade() {
                         ui.global::<KeyboardData>()
@@ -199,25 +199,14 @@ fn setup_shortcuts(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     {
         let (weak, ctx) = (ui.as_weak(), ctx.clone());
         d.on_set_capture_all_shortcuts(move |enabled| {
-            let prev = ctx.config().record.shortcut_capture_all;
-            if !ctx.update_record(|record| record.shortcut_capture_all = enabled)
-                && let Some(ui) = weak.upgrade()
-            {
-                ui.global::<KeyboardData>().set_capture_all_shortcuts(prev);
+            let saved = ctx.update_record(|record| record.shortcut_capture_all = enabled);
+            if let Some(ui) = weak.upgrade() {
+                let data = ui.global::<KeyboardData>();
+                data.set_shortcut_save_failed(!saved);
+                data.set_capture_all_shortcuts(ctx.config().record.shortcut_capture_all);
             }
         });
     }
-
-    d.on_format_recorded_shortcut(|ctrl, shift, alt, win, text| {
-        format_recorded_shortcut(ctrl, shift, alt, win, text.as_str())
-            .map(SharedString::from)
-            .unwrap_or_default()
-    });
-    d.on_poll_recorded_shortcut(|| {
-        poll_recorded_shortcut()
-            .map(SharedString::from)
-            .unwrap_or_default()
-    });
 
     let ctx = ctx.clone();
     d.on_edit_shortcut(move |action, value| {
@@ -225,7 +214,7 @@ fn setup_shortcuts(ui: &AppWindow, ctx: &Rc<AppCtx>) {
         match action.as_str() {
             "add" => {
                 let Some(combo) = Shortcut::parse(value.as_str()) else {
-                    return "组合无效，请输入 Ctrl、Alt 或 Win 加一个主键，如 Alt+S".into();
+                    return "请按下组合键，例如 Ctrl+S 或 Shift+Tab".into();
                 };
                 if next.contains(&combo.name) {
                     return "白名单已包含这个组合".into();
@@ -257,7 +246,6 @@ pub(super) fn show_date(date: time::Date) {
 }
 
 fn shift(delta: i32) {
-    use super::screen::period::{Mode, Period as Span};
     STATE.with(|s| {
         if let Some(s) = s.borrow().as_ref() {
             let cfg = s.ctx.config();
@@ -266,24 +254,9 @@ fn shift(delta: i32) {
                 cfg.day_start(),
                 &cfg.record.time_zone(),
             );
-            let mode = match s.period() {
-                Period::Today => Mode::Day,
-                Period::Week => Mode::Week,
-                Period::Month => Mode::Month,
-            };
-            let current = Span::containing(mode, s.anchor.get().unwrap_or(today));
-            let next = if delta < 0 {
-                current.prev()
-            } else {
-                current.next()
-            };
-            if next.first.year() >= 1970 {
-                s.anchor.set(
-                    (delta != 0 && !next.contains(today) && next.first < today)
-                        .then_some(next.first),
-                );
-                s.refresh(false);
-            }
+            s.anchor
+                .set(input_stats::shift(s.period(), s.anchor.get(), today, delta));
+            s.refresh(false);
         }
     });
 }
@@ -519,144 +492,40 @@ pub(super) fn data_changed() {
     });
 }
 
-/// 将 Slint `KeyEvent` 的修饰键和按键文本规范化为白名单快捷键名。
-///
-/// 优先通过 `GetAsyncKeyState` 读取物理虚拟键码（可准确区分小键盘数字与主键盘数字，也能识别
-/// Windows 下 `event.text` 为空的组合键如 `Ctrl+1`），读取不到时再回退到事件文本与 Shift 符号还原。
-fn format_recorded_shortcut(
-    ctrl: bool,
-    shift: bool,
-    alt: bool,
-    win: bool,
-    text: &str,
-) -> Option<String> {
-    if !ctrl && !alt && !win && !shift {
-        return None;
-    }
-    let key =
-        current_pressed_key_name().or_else(|| text.chars().next().and_then(key_name_from_char))?;
-    let mut raw = String::new();
-    if win {
-        raw.push_str("Win+");
-    }
-    if ctrl {
-        raw.push_str("Ctrl+");
-    }
-    if alt {
-        raw.push_str("Alt+");
-    }
-    if shift {
-        raw.push_str("Shift+");
-    }
-    raw.push_str(&key);
-    echo_core::shortcuts::Shortcut::parse(&raw).map(|s| s.name)
-}
-
-fn key_name_from_char(ch: char) -> Option<String> {
-    let s = match ch {
-        '\u{0008}' => "Backspace",
-        '\u{0009}' => "Tab",
-        '\u{000a}' | '\u{000d}' => "Enter",
-        '\u{001b}' => "Esc",
-        ' ' => "Space",
-        '\u{007f}' => "Delete",
-        // Ctrl+A..Z 在部分事件中以 ASCII 1..=26 传入（排除已处理的 BS/Tab/LF/CR/Esc）
-        '\u{0001}'..='\u{001a}' => {
-            let letter = (b'A' + (ch as u8) - 1) as char;
-            return Some(letter.to_string());
-        }
-        '\u{f700}' => "Up",
-        '\u{f701}' => "Down",
-        '\u{f702}' => "Left",
-        '\u{f703}' => "Right",
-        '\u{f704}'..='\u{f71b}' => return Some(format!("F{}", (ch as u32) - 0xf704 + 1)),
-        '\u{f727}' => "Insert",
-        '\u{f728}' => "Delete",
-        '\u{f729}' => "Home",
-        '\u{f72b}' => "End",
-        '\u{f72c}' => "PgUp",
-        '\u{f72d}' => "PgDn",
-        // Shift 转换后的数字行与标点还原为物理主键
-        '!' => "1",
-        '@' => "2",
-        '#' => "3",
-        '$' => "4",
-        '%' => "5",
-        '^' => "6",
-        '&' => "7",
-        '*' => "8",
-        '(' => "9",
-        ')' => "0",
-        '_' => "-",
-        '+' => "=",
-        '{' => "[",
-        '}' => "]",
-        '|' => "\\",
-        ':' => ";",
-        '"' => "'",
-        '<' => ",",
-        '>' => ".",
-        '?' => "/",
-        '~' => "`",
-        c if c.is_ascii_alphanumeric() => return Some(c.to_ascii_uppercase().to_string()),
-        ';' | '=' | ',' | '-' | '.' | '/' | '`' | '[' | '\\' | ']' | '\'' => {
-            return Some(ch.to_string());
-        }
-        _ => return None,
-    };
-    Some(s.to_string())
-}
-
-/// 录制框聚焦期间直接读取 Win32 物理按键状态，绕过 Slint/winit 丢失 `Ctrl+数字` 或拦截 `Shift+Tab` 的限制。
-fn poll_recorded_shortcut() -> Option<String> {
+/// 只处理发送给 Echo 主窗口、且快捷键录入框正在聚焦的按键。
+/// WM_KEYDOWN 提供虚拟键码，可以区分小键盘，也不需要轮询其他应用的键盘状态。
+pub(crate) fn capture_shortcut(vk: u8) -> bool {
     use echo_core::shortcuts::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, format_combo};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    let down = |vk: u8| -> bool {
-        // SAFETY: Win32 只读查询当前按键状态，高位为 1 表示正在按下。
-        unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };
-    let mut mods = 0u8;
-    if down(0x11) || down(0xA2) || down(0xA3) {
+    let Some(ui) = STATE.with(|slot| slot.borrow().as_ref()?.ui.upgrade()) else {
+        return false;
+    };
+    let data = ui.global::<KeyboardData>();
+    if !data.get_recording_shortcut() || ui.global::<Router>().get_current() != Page::Keyboard {
+        return false;
+    }
+    // SAFETY: 在接收消息的 UI 线程上读取对应的修饰键状态。
+    let down = |key: u16| unsafe { GetKeyState(i32::from(key)) < 0 };
+    let mut mods = 0;
+    if down(VK_CONTROL) {
         mods |= MOD_CTRL;
     }
-    if down(0x10) || down(0xA0) || down(0xA1) {
-        mods |= MOD_SHIFT;
-    }
-    if down(0x12) || down(0xA4) || down(0xA5) {
+    if down(VK_MENU) {
         mods |= MOD_ALT;
     }
-    if down(0x5B) || down(0x5C) {
+    if down(VK_SHIFT) {
+        mods |= MOD_SHIFT;
+    }
+    if down(VK_LWIN) || down(VK_RWIN) {
         mods |= MOD_WIN;
     }
-    if mods == 0 {
-        return None;
-    }
-    let vk = current_pressed_key_vk()?;
-    format_combo(mods, vk)
-}
-
-/// 当 Slint 的 `event.text` 为空（例如 Windows 下按下 `Ctrl+数字`）时，查询当前按下的物理非修饰键。
-fn current_pressed_key_name() -> Option<String> {
-    let vk = current_pressed_key_vk()?;
-    let combo = echo_core::shortcuts::format_combo(echo_core::shortcuts::MOD_CTRL, vk)?;
-    combo.strip_prefix("Ctrl+").map(str::to_string)
-}
-
-fn current_pressed_key_vk() -> Option<u8> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    let candidates: &[u8] = &[
-        b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'A', b'B', b'C', b'D', b'E',
-        b'F', b'G', b'H', b'I', b'J', b'K', b'L', b'M', b'N', b'O', b'P', b'Q', b'R', b'S', b'T',
-        b'U', b'V', b'W', b'X', b'Y', b'Z', 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78,
-        0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
-        0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6D, 0x6E, 0x6F,
-        0x08, 0x09, 0x0D, 0x13, 0x1B, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C,
-        0x2D, 0x2E, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE,
-    ];
-    candidates.iter().copied().find(|&vk| {
-        // SAFETY: Win32 只读查询当前按键状态，高位为 1 表示正在按下。
-        unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
-    })
+    let Some(combo) = format_combo(mods, vk) else {
+        return false;
+    };
+    data.set_recorded_shortcut(combo.into());
+    true
 }
 
 /// 起后台线程：串行处理刷新请求（积压时只做最新的一次），结果交回界面线程。

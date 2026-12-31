@@ -605,3 +605,28 @@ fn web_tracks_only_confirmed_focus() {
     r.clear_web(None);
     assert!(r.live_delta(220).web.is_empty());
 }
+
+#[test]
+fn shortcut_limit_survives_restart_without_replaying_counts() {
+    use echo_core::shortcuts::{MOD_CTRL, MOD_WIN, format_combo};
+    let mut r = rec();
+    r.set_foreground(Some(1), 100);
+    r.set_shortcut_capture_all(true);
+    let names = (1..=15)
+        .flat_map(|mods| (0..=255).filter_map(move |vk| format_combo(mods, vk)))
+        .take(256)
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 256);
+    r.restore_shortcuts(&names, 101, &TZ);
+    r.add_key(
+        b'Z',
+        MOD_CTRL | MOD_WIN | echo_core::shortcuts::MOD_ALT,
+        102,
+        &TZ,
+    );
+    r.add_key(b'A', MOD_CTRL, 103, &TZ);
+    let seen = r.live_delta(104).shortcuts;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].combo, "Ctrl+A");
+    assert_eq!(seen[0].count, 1);
+}

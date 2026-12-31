@@ -81,11 +81,10 @@ fn run(args: &content::CardArgs) -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new()
         .with_winit_window_attributes_hook(win::prepare())
         .select()?;
-    let family = fonts::register();
+    fonts::register();
 
     let ui = CardWindow::new()?;
     let t = ui.global::<Theme>();
-    t.set_font_family(family.into());
     theme::apply_appearance(&t, &cfg.appearance);
     t.set_dark(theme::resolve_dark(cfg.appearance.theme));
     t.set_system_reduce_motion(theme::system_reduce_motion());

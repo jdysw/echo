@@ -78,8 +78,8 @@ pub struct ScreenView {
     pub apps: Vec<AppRow>,
     /// 时长拼图的分块（尚未按像素位置布局，位置由界面线程按拼图区域大小另算）
     pub treemap: Vec<TreemapBlock>,
-    /// 拼图下方的一句俏皮话
-    pub treemap_quip: String,
+    /// 当前期间的应用数量与时长占比
+    pub treemap_summary: String,
 }
 
 pub fn app_name(names: &HashMap<AppId, String>, id: AppId) -> String {
@@ -295,8 +295,6 @@ pub fn build(i: &Inputs) -> ScreenView {
         })
         .collect();
     v.treemap = treemap::blocks(&v.apps);
-    let top = v.treemap.first().and_then(|b| b.app_id);
-    let seed = treemap::quip_seed(p.first, p.mode.index() as u8, Some(top));
-    v.treemap_quip = treemap::quip(&v.treemap, seed, p.mode);
+    v.treemap_summary = treemap::summary(&v.apps, p.mode);
     v
 }

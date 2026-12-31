@@ -15,12 +15,14 @@ mod app_picker;
 pub(crate) mod archive;
 pub mod gamepad;
 pub mod home;
+mod input_stats;
 pub mod keyboard;
 mod live;
 pub mod notifications;
 pub mod report;
 pub mod screen;
 pub mod settings;
+pub mod sync;
 pub(crate) mod timeline;
 
 pub fn setup_all(ui: &AppWindow, ctx: &Rc<AppCtx>) {

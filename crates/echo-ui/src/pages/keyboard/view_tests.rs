@@ -6,9 +6,10 @@ use echo_core::stats::keyboard::to_heat;
 use echo_core::stats::{KeyboardSummary, MouseSummary};
 use time::macros::date;
 
-use super::data::{merge_delta, period_days};
+use super::data::merge_delta;
 use super::layout::spec;
-use super::view::{Period, build, percent, range_label};
+use super::view::build;
+use crate::pages::input_stats::{Period, percent, period_days, range_label};
 
 fn summary(keys: &[(u16, i64)]) -> KeyboardSummary {
     let mut hourly = [0; 24];
@@ -124,6 +125,11 @@ fn shortcuts_hours_and_mouse() {
         &summary(&[(0x41, 3)]),
     );
     assert_eq!(v.shortcuts[0].keys, vec!["Ctrl", "C"]);
+    assert_eq!(v.shortcuts[0].tip, "Ctrl+C · 10 次 · 占全部快捷键 66.7%");
+    assert_eq!(
+        v.shortcuts[1].tip,
+        "Ctrl+Shift+T · 5 次 · 占全部快捷键 33.3%"
+    );
     assert_eq!(v.shortcuts[1].keys, vec!["Ctrl", "Shift", "T"]);
     assert!((v.shortcuts[1].value - 0.5).abs() < 1e-6);
     assert_eq!(v.hours.len(), 24);

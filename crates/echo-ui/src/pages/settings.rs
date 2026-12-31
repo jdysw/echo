@@ -5,6 +5,7 @@
 //! - 暂停 / 恢复 / 状态走 daemon 管道；导入和删除使用后台维护模式；
 //! - 导入、导出、删除排在同一设置线程，结果用 `slint::invoke_from_event_loop` 交回界面线程。
 
+mod appearance;
 pub(crate) mod migration;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -13,10 +14,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use echo_core::Db;
+use echo_core::config::same_folder;
 use echo_core::daytime::{self, TimeZone};
 use echo_core::import::ImportSummary;
 use echo_core::ipc::{PauseFor, Request, Response};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::app::AppCtx;
 use crate::file_dialog::{Pick, choose};
@@ -35,6 +37,8 @@ struct State {
     export_dir: RefCell<Option<PathBuf>>,
     /// 只有最近一次请求可以更新状态（切页、手动刷新、暂停/恢复可能相继发生）。
     status_seq: Arc<AtomicU64>,
+    /// 多端同步设置页状态
+    sync: crate::pages::sync::SyncState,
 }
 
 pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
@@ -42,15 +46,15 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     let data = ui.global::<SettingsData>();
     data.set_version(env!("CARGO_PKG_VERSION").into());
     load_from_config(ui, ctx);
-    refresh_excluded_paths(ui, ctx);
     refresh_autostart(ui);
     if data.get_elevated_autostart() && data.get_elevated_autostart_stale() {
         data.set_confirm_sync_elevated(true);
     }
     crate::update::page::setup(ui, ctx);
+    crate::pages::sync::setup(ui, ctx, &state.sync);
 
     setup_developer(ui, ctx, &state);
-    setup_appearance(ui, ctx);
+    appearance::setup(ui, ctx);
     setup_record(ui, ctx);
     setup_privacy(ui, ctx, &state);
 
@@ -83,29 +87,40 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
         run_elevated_autostart_op(&ui, autostart::enable_elevated);
     });
 
-    let (weak, c) = (ui.as_weak(), ctx.clone());
+    let (weak, c, st) = (ui.as_weak(), ctx.clone(), state.clone());
     data.on_refresh_section(move |section| {
         let Some(ui) = weak.upgrade() else { return };
         match section {
             0 => super::achievement::festival::refresh(&ui, &c),
-            1 => {
-                refresh_listed(&ui, &c);
-                refresh_excluded_paths(&ui, &c);
+            1 => refresh_listed(&ui, &c),
+            2 => {
+                if c.reload_config_from_disk() {
+                    theme::apply(&ui, &c.config().appearance);
+                    load_from_config(&ui, &c);
+                }
+                crate::pages::sync::on_shown(&ui, &c, &st.sync);
             }
-            2 => refresh_status(&ui, &c, &state),
-            4 if ui.global::<DeveloperData>().get_enabled() => {
+            3 => refresh_status(&ui, &c, &st),
+            5 if ui.global::<DeveloperData>().get_enabled() => {
                 ui.global::<DeveloperData>().invoke_refresh()
             }
             _ => {}
         }
     });
 
-    let weak = ui.as_weak();
+    let (weak, c, st) = (ui.as_weak(), ctx.clone(), state.clone());
     ctx.on_page_shown(move |page| {
         if page == Page::Settings
             && let Some(ui) = weak.upgrade()
         {
             refresh_autostart(&ui);
+            if c.reload_config_from_disk() {
+                theme::apply(&ui, &c.config().appearance);
+                load_from_config(&ui, &c);
+            }
+            if ui.global::<SettingsData>().get_section() == 2 {
+                crate::pages::sync::on_shown(&ui, &c, &st.sync);
+            }
         }
     });
 }
@@ -188,35 +203,23 @@ fn setup_developer(ui: &AppWindow, ctx: &Rc<AppCtx>, state: &Rc<State>) {
 }
 
 /// 从配置填充外观、记录两组的当前值。
-fn load_from_config(ui: &AppWindow, ctx: &AppCtx) {
+pub(crate) fn load_from_config(ui: &AppWindow, ctx: &AppCtx) {
     let data = ui.global::<SettingsData>();
     let cfg = ctx.config();
-    data.set_accent_index(cfg.appearance.accent.index() as i32);
-    if let Some(rgb) = cfg
-        .appearance
-        .custom_accent
-        .as_deref()
-        .and_then(echo_core::config::parse_hex_color)
-    {
-        data.set_custom_accent_active(true);
-        data.set_custom_accent_hex(echo_core::config::format_hex_color(rgb).into());
-    } else {
-        data.set_custom_accent_active(false);
-    }
-    data.set_custom_accent_error(SharedString::default());
-    data.set_theme_index(theme::theme_mode_index(cfg.appearance.theme));
-    data.set_font_size_index(cfg.appearance.font_size.index() as i32);
+    appearance::load(&data, &cfg.appearance);
     let r = &cfg.record;
     data.set_web_enabled(r.web_enabled);
     data.set_web_subdomains(r.web_subdomains);
     data.set_blocked_sites(ModelRc::new(VecModel::from(
         r.excluded_sites
             .iter()
-            .map(|d| SharedString::from(d.as_str()))
+            .map(|d| d.as_str().into())
             .collect::<Vec<_>>(),
     )));
     data.set_allowlist(r.allowlist_enabled);
-    data.set_keyboard_hook(r.keyboard_hook);
+    data.set_excluded_paths(ModelRc::new(VecModel::from_iter(
+        r.excluded_paths.iter().map(|path| path.as_str().into()),
+    )));
     let zones = zone_options(r.time_zone().fixed.map(|offset| offset.0 / 60));
     let index = zones
         .iter()
@@ -227,214 +230,6 @@ fn load_from_config(ui: &AppWindow, ctx: &AppCtx) {
     data.set_day_start_text(format!("{}:{:02}", r.day_start_hour, r.day_start_minute).into());
     data.set_idle_index(idle_index(r.idle_minutes));
     data.set_idle_text(format!("{} 分钟", r.idle_minutes).into());
-}
-
-fn setup_appearance(ui: &AppWindow, ctx: &Rc<AppCtx>) {
-    let data = ui.global::<SettingsData>();
-
-    let accent_gen = Arc::new(AtomicU64::new(0));
-
-    let (weak, c, epoch) = (ui.as_weak(), ctx.clone(), accent_gen.clone());
-    data.on_set_accent(move |i| {
-        let Some(ui) = weak.upgrade() else { return };
-        epoch.fetch_add(1, Ordering::AcqRel);
-        let next = theme::accent_from_index(i);
-        if !c.try_update_config(|cfg| {
-            cfg.appearance.accent = next;
-            cfg.appearance.custom_accent = None;
-        }) {
-            return;
-        }
-        let d = ui.global::<SettingsData>();
-        d.set_accent_index(next.index() as i32);
-        d.set_custom_accent_active(false);
-        d.set_custom_accent_error(SharedString::default());
-        theme::apply(&ui, &c.config().appearance);
-    });
-
-    let (weak, c, epoch) = (ui.as_weak(), ctx.clone(), accent_gen.clone());
-    data.on_set_custom_accent(move |hex| {
-        let Some(ui) = weak.upgrade() else { return };
-        epoch.fetch_add(1, Ordering::AcqRel);
-        let d = ui.global::<SettingsData>();
-        let Some(rgb) = echo_core::config::parse_hex_color(hex.as_str()) else {
-            d.set_custom_accent_error("请输入 6 位十六进制颜色，如 #6366F1".into());
-            return;
-        };
-        let formatted = echo_core::config::format_hex_color(rgb);
-        let prev_hex = c
-            .config()
-            .appearance
-            .custom_accent
-            .clone()
-            .unwrap_or_else(|| "#F27A3E".to_string());
-        if !c.try_update_config(|cfg| cfg.appearance.custom_accent = Some(formatted.clone())) {
-            d.set_custom_accent_hex(prev_hex.into());
-            d.set_custom_accent_error("保存失败，请检查配置文件是否可写".into());
-            return;
-        }
-        d.set_custom_accent_active(true);
-        d.set_custom_accent_hex(formatted.into());
-        d.set_custom_accent_error(SharedString::default());
-        theme::apply(&ui, &c.config().appearance);
-    });
-
-    let (weak, c, epoch) = (ui.as_weak(), ctx.clone(), accent_gen);
-    let picking_color = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    data.on_pick_custom_accent(move || {
-        if picking_color.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let expected_epoch = epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        let initial = c
-            .config()
-            .appearance
-            .custom_accent
-            .as_deref()
-            .and_then(echo_core::config::parse_hex_color)
-            .unwrap_or((0xF2, 0x7A, 0x3E));
-        let weak = weak.clone();
-        let flag = picking_color.clone();
-        let epoch = epoch.clone();
-        let spawned = std::thread::Builder::new()
-            .name("color-picker".into())
-            .spawn(move || {
-                let picked = theme::pick_color_dialog(initial);
-                flag.store(false, Ordering::Release);
-                if let Some(rgb) = picked {
-                    let formatted = echo_core::config::format_hex_color(rgb);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if epoch.load(Ordering::Acquire) != expected_epoch {
-                            return;
-                        }
-                        if let Some(ui) = weak.upgrade() {
-                            ui.global::<SettingsData>()
-                                .invoke_set_custom_accent(formatted.into());
-                        }
-                    });
-                }
-            });
-        if spawned.is_err() {
-            picking_color.store(false, Ordering::Release);
-        }
-    });
-
-    let (weak, c) = (ui.as_weak(), ctx.clone());
-    data.on_set_theme(move |i| {
-        let Some(ui) = weak.upgrade() else { return };
-        ui.global::<SettingsData>().set_theme_index(i);
-        c.update_config(|cfg| cfg.appearance.theme = theme::theme_mode_from_index(i));
-        theme::apply(&ui, &c.config().appearance);
-    });
-
-    // 文本：系统字体（支持搜索过滤）与文字大小
-    let default_label = Rc::new(format!("默认 ({})", crate::fonts::default_family()));
-    let installed = crate::fonts::installed_families();
-    let font_model = Rc::new(VecModel::<SharedString>::default());
-    let visible_fonts: Rc<RefCell<Vec<Option<String>>>> = Rc::new(RefCell::new(Vec::new()));
-    let last_query: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-    data.set_font_options(ModelRc::from(font_model.clone()));
-
-    let apply_font_filter = {
-        let default_label = default_label.clone();
-        let font_model = font_model.clone();
-        let visible_fonts = visible_fonts.clone();
-        let last_query = last_query.clone();
-        move |ui: &AppWindow, saved: Option<&str>, query: &str| {
-            let q = query.trim().to_ascii_lowercase();
-            let need_rebuild = last_query.borrow().as_deref() != Some(q.as_str());
-            if need_rebuild {
-                let mut labels: Vec<SharedString> = Vec::new();
-                let mut entries: Vec<Option<String>> = Vec::new();
-                if q.is_empty() || default_label.to_ascii_lowercase().contains(&q) {
-                    labels.push(SharedString::from(default_label.as_str()));
-                    entries.push(None);
-                }
-                for name in installed {
-                    if q.is_empty() || name.to_ascii_lowercase().contains(&q) {
-                        labels.push(SharedString::from(name.as_str()));
-                        entries.push(Some(name.clone()));
-                    }
-                }
-                font_model.set_vec(labels);
-                *visible_fonts.borrow_mut() = entries;
-                *last_query.borrow_mut() = Some(q);
-            }
-            let current_idx = visible_fonts
-                .borrow()
-                .iter()
-                .position(|entry| match (entry.as_deref(), saved.map(str::trim)) {
-                    (None, None | Some("")) => true,
-                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                    _ => false,
-                })
-                .map_or(-1, |idx| idx as i32);
-            let current_label = saved
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|s| {
-                    installed
-                        .iter()
-                        .find(|name| name.eq_ignore_ascii_case(s))
-                        .cloned()
-                })
-                .unwrap_or_else(|| (*default_label).clone());
-            let d = ui.global::<SettingsData>();
-            d.set_font_index(current_idx);
-            d.set_font_label(current_label.into());
-        }
-    };
-    apply_font_filter(ui, ctx.config().appearance.font_family.as_deref(), "");
-
-    data.set_font_size_options(ModelRc::new(VecModel::from(
-        echo_core::config::FontSize::ALL
-            .iter()
-            .map(|s| SharedString::from(s.label()))
-            .collect::<Vec<_>>(),
-    )));
-
-    {
-        let (weak, c, filter) = (ui.as_weak(), ctx.clone(), apply_font_filter.clone());
-        data.on_filter_fonts(move |query| {
-            let Some(ui) = weak.upgrade() else { return };
-            filter(
-                &ui,
-                c.config().appearance.font_family.as_deref(),
-                query.as_str(),
-            );
-        });
-    }
-
-    {
-        let (weak, c, visible, filter) =
-            (ui.as_weak(), ctx.clone(), visible_fonts, apply_font_filter);
-        data.on_set_font(move |i| {
-            let Some(ui) = weak.upgrade() else { return };
-            let next = usize::try_from(i)
-                .ok()
-                .and_then(|idx| visible.borrow().get(idx).cloned())
-                .flatten();
-            if !c.try_update_config(|cfg| cfg.appearance.font_family = next) {
-                filter(&ui, c.config().appearance.font_family.as_deref(), "");
-                return;
-            }
-            filter(&ui, c.config().appearance.font_family.as_deref(), "");
-            theme::apply(&ui, &c.config().appearance);
-        });
-    }
-
-    let (weak, c) = (ui.as_weak(), ctx.clone());
-    data.on_set_font_size(move |i| {
-        let Some(ui) = weak.upgrade() else { return };
-        let prev = c.config().appearance.font_size;
-        let next = echo_core::config::FontSize::from_index(i.max(0) as usize);
-        if !c.try_update_config(|cfg| cfg.appearance.font_size = next) {
-            ui.global::<SettingsData>()
-                .set_font_size_index(prev.index() as i32);
-            return;
-        }
-        theme::apply(&ui, &c.config().appearance);
-    });
 }
 
 // ---------------------------------------------------------------- 记录
@@ -562,12 +357,6 @@ fn setup_record(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     });
 
     let (weak, c) = (ui.as_weak(), ctx.clone());
-    data.on_set_keyboard_hook(move |enabled| {
-        let Some(ui) = weak.upgrade() else { return };
-        save_record(&ui, &c, |r| r.keyboard_hook = enabled);
-    });
-
-    let (weak, c) = (ui.as_weak(), ctx.clone());
     data.on_set_day_start(move |i| {
         let Some(ui) = weak.upgrade() else { return };
         let Some((h, m)) = day_start_from_index(i) else {
@@ -611,8 +400,7 @@ fn setup_record(ui: &AppWindow, ctx: &Rc<AppCtx>) {
     let (weak, c) = (ui.as_weak(), ctx.clone());
     data.on_add_excluded_path(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let picked = choose(crate::window::hwnd(), Pick::Folder);
-        let dir = match picked {
+        let dir = match choose(crate::window::hwnd(), Pick::Folder) {
             Ok(Some(dir)) => dir,
             Ok(None) => return,
             Err(e) => {
@@ -621,35 +409,23 @@ fn setup_record(ui: &AppWindow, ctx: &Rc<AppCtx>) {
             }
         };
         let path = dir.to_string_lossy().into_owned();
-        let path = path.trim().trim_end_matches(['\\', '/']).to_string();
-        // 盘符根目录（`C:`）补回分隔符，免得显示成 `C:`
-        let path = if path.ends_with(':') {
-            format!("{path}\\")
-        } else {
-            path
-        };
-        if path.is_empty() {
-            return;
-        }
         if c.config()
             .record
             .excluded_paths
             .iter()
-            .any(|p| same_path(p, &path))
+            .any(|p| same_folder(p, &path))
         {
             return;
         }
         save_record(&ui, &c, |r| r.excluded_paths.push(path));
-        refresh_excluded_paths(&ui, &c);
     });
 
     let (weak, c) = (ui.as_weak(), ctx.clone());
     data.on_remove_excluded_path(move |path| {
         let Some(ui) = weak.upgrade() else { return };
         save_record(&ui, &c, |r| {
-            r.excluded_paths.retain(|p| !same_path(p, path.as_str()));
+            r.excluded_paths.retain(|p| !same_folder(p, path.as_str()));
         });
-        refresh_excluded_paths(&ui, &c);
     });
 }
 
@@ -742,30 +518,6 @@ fn refresh_listed(ui: &AppWindow, ctx: &AppCtx) {
         .collect();
     ui.global::<SettingsData>()
         .set_listed(ModelRc::new(VecModel::from(items)));
-}
-
-/// 两个文件夹路径是否指向同一个位置（大小写、正反斜杠、末尾分隔符不敏感）。
-fn same_path(a: &str, b: &str) -> bool {
-    let norm = |s: &str| {
-        s.trim()
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
-    };
-    norm(a) == norm(b)
-}
-
-/// 把配置里的排除路径推给设置页。
-fn refresh_excluded_paths(ui: &AppWindow, ctx: &AppCtx) {
-    let items: Vec<slint::SharedString> = ctx
-        .config()
-        .record
-        .excluded_paths
-        .iter()
-        .map(|p| p.as_str().into())
-        .collect();
-    ui.global::<SettingsData>()
-        .set_excluded_paths(ModelRc::new(VecModel::from(items)));
 }
 
 /// 用读写连接让 `app.excluded` 与配置一致。数据库还不存在时什么也不做（不能替 daemon 建库）。
@@ -1061,7 +813,8 @@ fn refresh_after_changes(ui: &AppWindow) {
     let router = ui.global::<crate::Router>();
     let page = router.get_current();
     if page == Page::Settings {
-        ui.global::<SettingsData>().invoke_refresh_section(2);
+        let data = ui.global::<SettingsData>();
+        data.invoke_refresh_section(data.get_section());
     } else {
         // 工作期间可能已切到统计页。
         router.invoke_navigated(page);
@@ -1070,7 +823,7 @@ fn refresh_after_changes(ui: &AppWindow) {
 
 fn import_message(s: &ImportSummary, warning: Option<&str>) -> String {
     let mut message = format!(
-        "已导入 · 新增 {}，合并 {}，跳过 {}\n应用新增 {}、匹配 {}，屏幕 {}，在场与离开 {}，键鼠 {}，按键小时 {}，快捷键 {}，系统事件 {}，成就 {}，仪式 {}，通知 {}\n备份：{}",
+        "已导入 · 新增 {}，合并 {}，跳过 {}\n应用新增 {}、匹配 {}，屏幕 {}，在场与离开 {}，键鼠 {}，按键小时 {}，快捷键 {}，手柄分钟 {}，手柄按键小时 {}，系统事件 {}，成就 {}，仪式 {}，通知 {}\n备份：{}",
         s.added,
         s.merged,
         s.skipped,
@@ -1081,6 +834,8 @@ fn import_message(s: &ImportSummary, warning: Option<&str>) -> String {
         s.input_minutes,
         s.key_hours,
         s.shortcuts,
+        s.gamepad_minutes,
+        s.gamepad_button_hours,
         s.sys_events,
         s.achievements,
         s.rituals,
@@ -1455,6 +1210,8 @@ mod tests {
             merged: 2,
             skipped: 6,
             presence_spans: 1,
+            gamepad_minutes: 3,
+            gamepad_button_hours: 4,
             sys_events: 1,
             achievements: 1,
             rituals: 1,
@@ -1465,6 +1222,7 @@ mod tests {
         for detail in [
             "新增 4，合并 2，跳过 6",
             "在场与离开 1",
+            "手柄分钟 3，手柄按键小时 4",
             "系统事件 1",
             "成就 1",
             "仪式 1",
@@ -1483,13 +1241,6 @@ mod tests {
         let result = guarded::<()>(|| panic!("synthetic error"));
         assert!(result.is_err());
         assert_eq!(guarded(|| Ok(42)), Ok(42));
-    }
-
-    #[test]
-    fn folder_paths_compare_case_and_separator_insensitively() {
-        assert!(same_path(r"D:\Games", "d:/games/"));
-        assert!(same_path(r"D:\Games\\", r"d:\games"));
-        assert!(!same_path(r"D:\Games", r"D:\Games2"));
     }
 
     #[test]

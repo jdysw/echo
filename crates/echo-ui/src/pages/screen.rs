@@ -33,7 +33,7 @@ use time::Date;
 
 use self::period::{Mode, Period};
 use crate::app::AppCtx;
-use crate::{AppWindow, Page, ScreenAppRow, ScreenData, ScreenDetail};
+use crate::{AppWindow, Page, ScreenAppRow, ScreenData, ScreenDetail, ScreenTreemapBlock};
 
 mod convert;
 
@@ -55,6 +55,7 @@ struct ScreenState {
     /// 保留上次查询结果，用于增量更新图表、展开应用表和查日历对应的日期。
     view: RefCell<view::ScreenView>,
     apps: Rc<VecModel<ScreenAppRow>>,
+    treemap: Rc<VecModel<ScreenTreemapBlock>>,
     icons: RefCell<HashMap<AppId, Image>>,
     /// 时长拼图区域的像素大小（由界面布局回报）
     treemap_size: Cell<(f32, f32)>,
@@ -80,6 +81,7 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
         show_all: Cell::new(false),
         view: RefCell::default(),
         apps: Rc::default(),
+        treemap: Rc::default(),
         icons: RefCell::new(HashMap::new()),
         treemap_size: Cell::new((0.0, 0.0)),
     });
@@ -88,6 +90,7 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
 
     let d = ui.global::<ScreenData>();
     d.set_apps(ModelRc::from(state.apps.clone()));
+    d.set_treemap(ModelRc::from(state.treemap.clone()));
     let w = Rc::downgrade(&state);
     let with = move |f: &dyn Fn(&Rc<ScreenState>)| {
         if let Some(s) = w.upgrade() {
@@ -323,14 +326,12 @@ impl ScreenState {
     }
 
     fn sync_treemap(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
         let view = self.view.borrow();
         let (w, h) = self.treemap_size.get();
         let rects = treemap::layout(&view.treemap, w, h);
         let icons = self.icons.borrow();
         let blocks = convert::treemap(&view.treemap, &rects, &icons);
-        ui.global::<ScreenData>()
-            .set_treemap(ModelRc::new(VecModel::from(blocks)));
+        super::sync_model(&self.treemap, blocks);
     }
 
     fn apply(&self, out: data::Output) {

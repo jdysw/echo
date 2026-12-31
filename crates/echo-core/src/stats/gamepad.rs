@@ -88,7 +88,7 @@ pub fn gamepad_by_app(conn: &Connection, range: TimeRange) -> Result<Vec<Gamepad
         "SELECT g.app_id, {GAMEPAD_SUMS} FROM gamepad_minute g LEFT JOIN app a ON a.id = g.app_id
          WHERE COALESCE(a.excluded, 0) = 0 AND g.minute_ts >= ?1 AND g.minute_ts < ?2
          GROUP BY g.app_id
-         ORDER BY 2 DESC, (3 + 4) DESC, g.app_id ASC"
+         ORDER BY 2 DESC, SUM(g.lstick_mm + g.rstick_mm) DESC, g.app_id ASC"
     ))?;
     let rows = stmt.query_map(params![range.start, range.end], |r| {
         Ok(GamepadAppUsage {
@@ -167,6 +167,19 @@ mod tests {
     fn local(dt: time::PrimitiveDateTime) -> i64 {
         dt.assume_offset(time::UtcOffset::from_hms(8, 0, 0).unwrap())
             .unix_timestamp()
+    }
+
+    #[test]
+    fn equal_button_counts_are_ranked_by_combined_stick_distance() {
+        let db = Db::open_in_memory().unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO gamepad_minute(minute_ts, app_id, buttons, lstick_mm, rstick_mm)
+            VALUES(60, 1, 8, 120, 70), (60, 2, 8, 10, 200)",
+            )
+            .unwrap();
+        let ranked = gamepad_by_app(db.conn(), TimeRange::new(0, 120)).unwrap();
+        assert_eq!(ranked[0].app_id, 2);
     }
 
     #[test]

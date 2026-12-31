@@ -9,6 +9,7 @@ import { Label, FocusRing, KeyboardFocus } from "basics.slint";
 export struct ScreenTreemapBlock {
     app-id: int,
     name: string,
+    compact-name: string,
     duration: string,
     percent: string,
     x: length,
@@ -21,11 +22,14 @@ export struct ScreenTreemapBlock {
 }
 
 /// 拼图区域：铺满父元素给定的宽高，尺寸变化时回调 `resized` 让 Rust 重新排版。
-/// 必须显式继承 Rectangle 并铺满父元素：没有根元素的组件在 Slint 里是 0×0 的隐式根，
-/// 宽度永远为 0，`report-size` 就不会回报可用区域，拼图块也就排不出来。
 export component ScreenTreemapCanvas inherits Rectangle {
     in property <[ScreenTreemapBlock]> blocks;
     in property <float> grow: 1;
+    property <int> highlighted: -1;
+    property <bool> has-highlight: highlighted >= 0 && highlighted < root.blocks.length;
+    out property <string> detail: has-highlight
+        ? root.blocks[highlighted].name + "  ·  " + root.blocks[highlighted].duration
+            + "  ·  " + root.blocks[highlighted].percent : "";
     callback open(app-id: int);
     callback resized(width: length, height: length);
 
@@ -47,13 +51,29 @@ export component ScreenTreemapCanvas inherits Rectangle {
         // 入场：按占比从大到小依次淡入
         opacity: max(0, min(1, root.grow * 1.5 - i / max(1, root.blocks.length) * 0.5));
 
-        // 块太小就只留色块，不画文字；更大的块在文字下方放应用图标
-        property <bool> show-name: self.width >= 72px && self.height >= 44px;
-        property <bool> show-meta: self.width >= 104px && self.height >= 64px;
-        property <bool> show-app-icon: b.has-icon && !b.other
-            && self.width >= 72px && self.height >= 96px;
+        property <bool> active: ta.has-hover || focus.show-ring;
+        changed active => {
+            if (self.active) { root.highlighted = i; }
+            else if (root.highlighted == i) { root.highlighted = -1; }
+        }
+        property <length> available: self.width - 2 * Theme.space-8;
+        property <bool> show-name: self.available >= 3.5 * Theme.caption.size
+            && self.height >= Theme.body.line-height + 16px;
+        property <length> details-height: Theme.body.line-height + Theme.caption.line-height + 16px;
+        property <bool> show-meta: self.height >= details-height && self.available >= percent-probe.preferred-width;
+        property <bool> show-app-icon: b.has-icon && !b.other && self.width >= 38px
+            && self.height >= (self.show-name ? details-height + 38px : 38px);
+        property <string> full-meta: b.duration + " · " + b.percent;
+        // 用实际字体宽度选取能完整放下的文字，避免截断时长或只显示厂商名。
+        name-probe := Text { visible: false; text: b.name; font-size: Theme.body.size; font-weight: Theme.body-strong.weight; }
+        meta-probe := Text { visible: false; text: cell.full-meta; font-size: Theme.caption.size; }
+        time-probe := Text { visible: false; text: b.duration; font-size: Theme.caption.size; }
+        percent-probe := Text { visible: false; text: b.percent; font-size: Theme.caption.size; }
+        property <color> fill: b.other ? Theme.data-other : Theme.data-color(b.app-id);
+        property <color> ink: Theme.contrast-ink(self.fill);
 
         accessible-role: button;
+        accessible-enabled: !b.other;
         accessible-label: b.name + "，" + b.duration + "，" + b.percent;
         accessible-action-default => {
             if (!b.other) { root.open(b.app-id); }
@@ -68,40 +88,47 @@ export component ScreenTreemapCanvas inherits Rectangle {
 
         Rectangle {
             border-radius: cell.show-name ? Theme.radius-md : Theme.radius-sm;
-            background: b.other ? Theme.data-other
-                : ta.has-hover ? Theme.data-color-hover(b.app-id)
-                : Theme.data-color(b.app-id);
+            background: !b.other && cell.active ? cell.fill.brighter(0.08) : cell.fill;
+            clip: true;
             animate background { duration: Theme.dur-micro; easing: Theme.ease; }
 
             if cell.show-name: VerticalLayout {
-                x: 10px;
-                y: 8px;
-                width: max(0px, b.width - 20px);
+                x: Theme.space-8;
+                y: Theme.space-8;
+                width: cell.available;
                 spacing: 0;
                 alignment: start;
 
                 Label {
-                    text: b.name;
+                    text: cell.available >= name-probe.preferred-width || b.compact-name == ""
+                        ? b.name : b.compact-name;
                     style: Theme.body-strong;
-                    color: b.other ? Theme.text : Theme.on-data;
+                    color: cell.ink;
                     horizontal-alignment: left;
                     vertical-stretch: 0;
                     overflow: elide;
                 }
                 if cell.show-meta: Label {
-                    text: b.duration + " · " + b.percent;
+                    text: cell.available >= meta-probe.preferred-width ? cell.full-meta
+                        : cell.available >= time-probe.preferred-width ? b.duration : b.percent;
                     style: Theme.caption;
-                    color: b.other ? Theme.text-2 : Theme.on-data;
+                    color: cell.ink;
                     horizontal-alignment: left;
                     vertical-stretch: 0;
                     overflow: elide;
                 }
             }
 
-            // 应用图标放在色块左下方（文字下面），直接用应用原始图标（库里的图标就是 32px，按原尺寸画最清晰）
+            if !cell.show-name && !cell.show-app-icon && cell.width >= percent-probe.preferred-width + 4px
+                && cell.height >= Theme.caption.line-height: Label {
+                text: b.percent;
+                style: Theme.caption;
+                color: cell.ink;
+                horizontal-alignment: center;
+            }
             if cell.show-app-icon: Image {
-                x: 10px;
-                y: 52px;
+                x: cell.show-name ? Theme.space-8 : (parent.width - self.width) / 2;
+                y: cell.show-name ? parent.height - self.height - 10px : (parent.height - self.height) / 2;
                 width: 32px;
                 height: 32px;
                 source: b.icon;
@@ -112,7 +139,7 @@ export component ScreenTreemapCanvas inherits Rectangle {
 
         // 键盘可达：「其他」不可点击，不进入 Tab 顺序；其余色块可用 Tab 聚焦、空格/回车打开
         focus := KeyboardFocus {
-            enabled: !b.other;
+            enabled: !b.other && cell.visible;
             activated => {
                 if (!b.other) { root.open(b.app-id); }
             }

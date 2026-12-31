@@ -11,7 +11,8 @@
 │  单线程 Win32 消息循环         │  命名  │  Slint 界面                    │
 │  ├─ 隐藏的普通顶层窗口         │ 管道   │  ├─ 主窗口 (完全自绘)            │
 │  │   ├─ WM_INPUT  (Raw Input) │◀──────▶│  ├─ 仪式卡片小窗                │
-│  │   ├─ WinEvent 前台切换回调  │        │  └─ 报告 PNG 导出               │
+│  │   ├─ WH_KEYBOARD_LL 补抓   │        │  └─ 报告 PNG 导出               │
+│  │   ├─ WinEvent 前台切换回调  │        │                               │
 │  │   ├─ 会话 / 电源事件         │        │                               │
 │  │   └─ 托盘图标消息            │        │  使用 SQLite 读快照 (WAL)       │
 │  ├─ SetTimer: 落盘 / 空闲检测 │        └───────────────────────────────┘
@@ -53,7 +54,7 @@
 
 **主题**：所有颜色 token 放在 Slint 的全局 `Theme` 单例里。用户在设置中更换强调色时只改这一处；波波的颜色固定，不受影响。
 
-**字体**：构建时嵌入 `assets/fonts/` 的字体文件。仅当 HarmonyOS Sans SC 的 400 / 500 / 700 三个字重都已注册时使用该家族，否则用 Microsoft YaHei UI。选择系统字体并不自动排除嵌入文件，发布前仍需核对许可，见 [S2](spikes.md)。
+**字体**　默认使用系统的 Microsoft YaHei UI，可在设置中选择本机字体和文字大小。构建时仅当 HarmonyOS Sans SC 的 Regular、Medium、Bold 文件齐全时才嵌入这三个字重，仓库现有的拉丁版 Regular 不打包。见[字体说明](../assets/fonts/README.md)。
 
 **图标**：使用 Lucide 图标（ISC 许可）的 SVG，统一 1.75px 线宽，放在 `assets/icons/`。
 
@@ -77,7 +78,8 @@ Echo/
 │  │   └─ ipc.rs              # 命名管道协议定义
 │  ├─ echo-daemon/src/        # #![windows_subsystem = "windows"]
 │  │   ├─ main.rs             # 消息循环
-│  │   ├─ input.rs            # Raw Input
+│  │   ├─ input.rs            # Raw Input + 双路按键去重
+│  │   ├─ keyhook.rs          # 只读 WH_KEYBOARD_LL（补抓被占用的全局热键）
 │  │   ├─ foreground.rs       # 前台窗口追踪
 │  │   ├─ idle.rs             # 空闲检测
 │  │   ├─ tray.rs             # 托盘图标与菜单
@@ -188,9 +190,26 @@ CREATE TABLE import_day  (kind TEXT, day TEXT, batch INTEGER REFERENCES import_b
                           payload TEXT, PRIMARY KEY (kind, day));
 CREATE TABLE import_icon (batch INTEGER REFERENCES import_batch(id) ON DELETE CASCADE,
                           app TEXT, png BLOB, PRIMARY KEY (batch, app));
+-- v4 多端同步副本（来自其他设备的每日汇总；查询与上面的表 UNION 合并）
+CREATE TABLE sync_device  (device TEXT PRIMARY KEY, last_seen INTEGER NOT NULL);
+CREATE TABLE sync_day     (device TEXT, day TEXT, hash TEXT, layout TEXT, PRIMARY KEY (device, day));
+CREATE TABLE sync_focus   (device TEXT, day TEXT, app_id INTEGER, start_ts INTEGER, end_ts INTEGER);
+CREATE TABLE sync_input   (device TEXT, day TEXT, app_id INTEGER, minute_ts INTEGER, keys INTEGER, lclick INTEGER, rclick INTEGER, mclick INTEGER, scroll INTEGER, mouse_mm INTEGER);
+CREATE TABLE sync_key_hour(device TEXT, day TEXT, hour_ts INTEGER, vk INTEGER, count INTEGER);
+CREATE TABLE sync_shortcut(device TEXT, day TEXT, combo TEXT, count INTEGER);
+-- v5 本机手柄汇总。Echo JSON 会导出这两张表，多端同步不上传。
+CREATE TABLE gamepad_minute (minute_ts INTEGER, app_id INTEGER, buttons INTEGER,
+                             lstick_mm INTEGER, rstick_mm INTEGER, lt_pulls INTEGER,
+                             rt_pulls INTEGER, PRIMARY KEY (minute_ts, app_id));
+CREATE TABLE gamepad_button_hour (hour_ts INTEGER, button INTEGER, count INTEGER,
+                                  PRIMARY KEY (hour_ts, button));
 ```
 
 估算：每天几千行，一年下来在 30 MB 以内。超过 90 天的 `input_minute` 可以压缩成小时粒度（可选）。
+
+手柄由 daemon 通过 XInput 1.4 读取。设备变化和 5 秒定时检查负责发现新手柄。仅对已连接的手柄每 20 毫秒检查一次，用按键上升沿、扳机双阈值和摇杆死区累计汇总。摇杆从中心推至边缘按 12 毫米估算。暂停、锁屏、睡眠和维护时重置采样状态。
+
+应用名单按可执行文件名筛选，并沿用数据库的排除标记。文件夹规则只作用于后续采集，在两种名单模式下都生效。后台在登记应用前比较目录边界，切换前台或定时检查时读取刚刚更新的配置。无关规则变动保留当前的前台区间。文件不存在时按首次启动处理。已有配置读取失败时，后台启动会中止，运行中的后台保留原规则并在重载请求中返回错误，设置页保留磁盘上的原文件。
 
 ## 5. 性能预算
 
@@ -225,5 +244,6 @@ CREATE TABLE import_icon (batch INTEGER REFERENCES import_batch(id) ON DELETE CA
 其他系统集成：
 
 - **单实例**：用命名 Mutex。
-- **更新**：唯一的联网功能，可在「设置 → 通用 → 自动更新」关闭。daemon 开机 10 分钟后、之后每 6 小时启动一次 `Echo.exe --update-check`（不开窗口），它按 `update.json` 节流到约一天一次，用 WinHTTP 请求 GitHub `releases/latest`（`echo_core::update`）。发现新版本、允许自动安装、主窗口没打开、且是安装版时：下载 `Echo-Setup-<版本>.exe` 到 `%TEMP%\Echo-update`，按 GitHub 资源的 `digest` 校验 SHA-256，再以 `/VERYSILENT` 运行；同一版本只自动尝试一次。设置页「关于」可手动检查并「立即更新」（`/SILENT /relaunch=1`，装完重新打开界面）。不上传任何记录。
+- **多端同步（可选）**：`crates/echo-sync` 实现因果合并文档（`SyncDocument`）、便携快照（`config` 部分字段 + 成就 + 每台设备每日汇总）、同步前快照与回滚（`snapshots.rs`）、DPAPI 加密凭据与状态文件，以及 10 种存储渠道适配（`providers/`）：WebDAV 标准（公开快照 `echo-sync.json` + 条件写入日志 `echo-webdav-state.json`）、WebDAV 兼容模式，以及阿里云盘、夸克网盘、天翼云盘、中国移动云盘、腾讯微云、FTP、FTPS、SMB（后 9 种统一走每台设备 `<actor>.a/b.json` 轮换槽）。daemon 的后台线程（`echo-daemon/src/sync.rs`）每 120 秒或收到 `Request::SyncNow` 时调用 `echo_sync::service::sync_now`；合并到的其他设备每日汇总写入 `sync_focus` / `sync_input` / `sync_key_hour` / `sync_shortcut`，`echo_core::stats` 查询自动 UNION，本机自己的记录只上传不写入 `sync_*`。设置页「多端同步」分组包含存储服务显示与更改、网盘与服务器分栏选择、服务配置弹窗（只读预览 / 保存并启用）、同步状态 / 立即同步 / 停用、自动同步，以及同步前快照与一键回滚；预览 / 同步共用按数据目录隔离的命名互斥锁。详细设计见 [SYNC.md](SYNC.md)。默认不启用，保持离线、无账号、无遥测。
+- **更新**：默认的另一项联网功能，可在「设置 → 通用 → 自动更新」关闭。daemon 开机 10 分钟后、之后每 6 小时启动一次 `Echo.exe --update-check`（不开窗口），它按 `update.json` 节流到约一天一次，用 WinHTTP 请求 GitHub `releases/latest`（`echo_core::update`）。发现新版本、允许自动安装、主窗口没打开、且是安装版时：下载 `Echo-Setup-<版本>.exe` 到 `%TEMP%\Echo-update`，按 GitHub 资源的 `digest` 校验 SHA-256，再以 `/VERYSILENT` 运行；同一版本只自动尝试一次。设置页「关于」可手动检查并「立即更新」（`/SILENT /relaunch=1`，装完重新打开界面）。不上传任何记录。
 - **发版**：推送 `v*` 标签触发 `.github/workflows/release.yml`：校验标签与 `Cargo.toml` 版本一致 → release 构建 → Inno Setup 打包 → 创建 Release（安装包 + `SHA256SUMS.txt`）→ 重新部署官网。版本号用 `scripts/release.ps1 <版本>` 修改并打标签。

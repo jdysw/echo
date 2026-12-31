@@ -8,7 +8,7 @@ use echo_core::stats::{GamepadSummary, heat_level};
 use time::Date;
 
 use super::layout::{self, LayoutPreset};
-use crate::pages::keyboard::view::{HourView, Period, percent, range_label};
+use crate::pages::input_stats::{HourView, Period, hourly_chart, percent, range_label};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlView {
@@ -55,7 +55,6 @@ pub struct StickView {
     pub decimals: i32,
     pub unit: &'static str,
     pub detail: String,
-    pub line: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,7 +62,6 @@ pub struct GamepadView {
     pub has_data: bool,
     pub range_label: String,
     pub total_buttons: i64,
-    pub buttons_line: String,
     pub controls: Vec<ControlView>,
     pub left_zones: Vec<ZoneStatView>,
     pub right_zones: Vec<ZoneStatView>,
@@ -75,39 +73,29 @@ pub struct GamepadView {
     pub rstick: StickView,
     pub triggers: i64,
     pub triggers_detail: String,
-    pub triggers_line: String,
     pub apps: Vec<AppRowView>,
 }
 
+// 同一距离在热力图、悬浮提示和明细中使用同一精度，短行程也能看见变化。
 fn distance(mm: i64) -> (f32, i32, &'static str) {
-    let m = mm.max(0) as f64 / 1000.0;
-    if m < 1000.0 {
-        if m < 10.0 && mm > 0 {
-            (m as f32, 1, "m")
-        } else {
-            (m.floor() as f32, 0, "m")
-        }
-    } else {
-        ((m / 1000.0) as f32, 1, "km")
-    }
+    let (scale, unit) = match mm {
+        ..=0 => return (0.0, 0, "m"),
+        1..=999 => (10.0, "cm"),
+        1000..=999_999 => (1000.0, "m"),
+        _ => (1_000_000.0, "km"),
+    };
+    let tenths = (mm as f64 * 10.0 / scale).round();
+    ((tenths / 10.0) as f32, 1, unit)
 }
 
-fn retime(line: String, period: Period) -> String {
-    match period {
-        Period::Today => line,
-        Period::Week => line.replacen("今天", "本周", 1),
-        Period::Month => line.replacen("今天", "这个月", 1),
-    }
-}
-
-fn hour_range(h: usize) -> String {
-    format!("{h}:00–{}:00", h + 1)
+fn distance_label(mm: i64) -> String {
+    let (value, decimals, unit) = distance(mm);
+    format!("{value:.digits$} {unit}", digits = decimals as usize)
 }
 
 pub fn build(
     period: Period,
     preset: LayoutPreset,
-    today: Date,
     first: Date,
     last: Date,
     s: &GamepadSummary,
@@ -143,14 +131,14 @@ pub fn build(
                     def.name(preset),
                     convert::format_count(count),
                     percent(share),
-                    convert::format_distance(s.totals.lstick_mm)
+                    distance_label(s.totals.lstick_mm)
                 ),
                 GamepadButton::RightThumb if s.totals.rstick_mm > 0 => format!(
                     "{} · {} 次（{}）· 摇杆行程 {}",
                     def.name(preset),
                     convert::format_count(count),
                     percent(share),
-                    convert::format_distance(s.totals.rstick_mm)
+                    distance_label(s.totals.rstick_mm)
                 ),
                 _ => format!(
                     "{} · {} 次 · {}",
@@ -237,7 +225,7 @@ pub fn build(
         },
         ZoneStatView {
             label: format!("左摇杆 {}", label_of(GamepadButton::LeftThumb)),
-            value: convert::format_distance(s.totals.lstick_mm),
+            value: distance_label(s.totals.lstick_mm),
             sub: format!("按下 {} 次", convert::format_count(ls_clicks)),
             level: i32::from(heat_level(ls_clicks, max_btn)),
         },
@@ -270,7 +258,7 @@ pub fn build(
         },
         ZoneStatView {
             label: format!("右摇杆 {}", label_of(GamepadButton::RightThumb)),
-            value: convert::format_distance(s.totals.rstick_mm),
+            value: distance_label(s.totals.rstick_mm),
             sub: format!("按下 {} 次", convert::format_count(rs_clicks)),
             level: i32::from(heat_level(rs_clicks, max_btn)),
         },
@@ -309,26 +297,7 @@ pub fn build(
         })
         .collect();
 
-    let hour_max = s.hourly.iter().copied().max().unwrap_or(0);
-    let hours = s
-        .hourly
-        .iter()
-        .enumerate()
-        .map(|(h, &n)| HourView {
-            value: if hour_max > 0 {
-                (n as f64 / hour_max as f64) as f32
-            } else {
-                0.0
-            },
-            tip: format!("{} · {} 次", hour_range(h), convert::format_count(n)),
-        })
-        .collect();
-    let peak_hour = if hour_max > 0 {
-        let h = s.hourly.iter().position(|&n| n == hour_max).unwrap_or(0);
-        format!("最忙 {}", hour_range(h))
-    } else {
-        String::new()
-    };
+    let (hours, peak_hour) = hourly_chart(&s.hourly);
 
     let (l_dist, l_dec, l_unit) = distance(s.totals.lstick_mm);
     let (r_dist, r_dec, r_unit) = distance(s.totals.rstick_mm);
@@ -342,20 +311,12 @@ pub fn build(
         decimals: l_dec,
         unit: l_unit,
         detail: format!("按下 {ls_label} {} 次", convert::format_count(ls_clicks)),
-        line: retime(
-            convert::pick_gamepad_stick(s.totals.lstick_mm, today),
-            period,
-        ),
     };
     let rstick = StickView {
         distance: r_dist,
         decimals: r_dec,
         unit: r_unit,
         detail: format!("按下 {rs_label} {} 次", convert::format_count(rs_clicks)),
-        line: retime(
-            convert::pick_gamepad_stick(s.totals.rstick_mm, today),
-            period,
-        ),
     };
 
     let triggers = s.totals.triggers();
@@ -364,7 +325,6 @@ pub fn build(
         convert::format_count(s.totals.lt_pulls),
         convert::format_count(s.totals.rt_pulls)
     );
-    let triggers_line = retime(convert::pick_gamepad_triggers(triggers, today), period);
 
     let app_max = s.apps.first().map_or(1, |a| a.counts.buttons.max(1));
     let apps = s
@@ -380,7 +340,7 @@ pub fn build(
             AppRowView {
                 name,
                 count: format!("{} 次", convert::format_count(a.counts.buttons)),
-                detail: format!("摇杆 {}", convert::format_distance(a.counts.stick_mm())),
+                detail: format!("摇杆 {}", distance_label(a.counts.stick_mm())),
                 value: if a.counts.buttons > 0 {
                     (a.counts.buttons as f64 / app_max as f64) as f32
                 } else {
@@ -398,7 +358,6 @@ pub fn build(
             || triggers > 0,
         range_label: range_label(period, first, last),
         total_buttons,
-        buttons_line: retime(convert::pick_gamepad_buttons(total_buttons, today), period),
         controls,
         left_zones,
         right_zones,
@@ -410,7 +369,6 @@ pub fn build(
         rstick,
         triggers,
         triggers_detail,
-        triggers_line,
         apps,
     }
 }
@@ -421,6 +379,15 @@ mod tests {
     use echo_core::model::{GamepadCounts, TimeRange};
     use echo_core::stats::{GamepadAppUsage, GamepadButtonHeat};
     use time::macros::date;
+
+    #[test]
+    fn stick_distance_uses_one_scale_per_reading() {
+        assert_eq!(distance_label(0), "0 m");
+        assert_eq!(distance_label(3), "0.3 cm");
+        assert_eq!(distance_label(6250), "6.3 m");
+        assert_eq!(distance_label(12_999), "13.0 m");
+        assert_eq!(distance_label(1_500_000), "1.5 km");
+    }
 
     #[test]
     fn preset_switches_labels_and_builds_ranked_rows() {
@@ -470,7 +437,7 @@ mod tests {
         let names = HashMap::from([(7, "原神".to_string())]);
         let d = date!(2026 - 12 - 28);
 
-        let xbox = build(Period::Today, LayoutPreset::Xbox, d, d, d, &summary, &names);
+        let xbox = build(Period::Today, LayoutPreset::Xbox, d, d, &summary, &names);
         assert!(xbox.has_data);
         assert_eq!(xbox.total_buttons, 120);
         assert!(xbox.top_button.contains("A 键"));
@@ -487,7 +454,6 @@ mod tests {
             LayoutPreset::PlayStation,
             d,
             d,
-            d,
             &summary,
             &names,
         );
@@ -495,15 +461,7 @@ mod tests {
         assert_eq!(ps.ranked_buttons[0].keycap, "×");
         assert_eq!(ps.triggers_detail, "L2 10 · R2 30");
 
-        let sw = build(
-            Period::Today,
-            LayoutPreset::Switch,
-            d,
-            d,
-            d,
-            &summary,
-            &names,
-        );
+        let sw = build(Period::Today, LayoutPreset::Switch, d, d, &summary, &names);
         assert!(sw.top_button.contains("B 键"));
         assert_eq!(sw.ranked_buttons[0].keycap, "B");
         assert_eq!(sw.triggers_detail, "ZL 10 · ZR 30");

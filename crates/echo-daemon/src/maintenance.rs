@@ -45,6 +45,7 @@ impl Daemon {
         let now = now_unix();
         self.rec.set_paused(true, now);
         self.input.reset();
+        self.gamepad.reset();
         if !self.flush_batch(now, now) {
             self.maintenance = None;
             self.restore_recording();
@@ -117,6 +118,7 @@ mod tests {
         let mut d = Daemon::new(
             null_mut(),
             Db::open_in_memory().unwrap(),
+            Default::default(),
             Default::default(),
             Default::default(),
         );

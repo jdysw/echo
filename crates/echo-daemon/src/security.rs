@@ -215,9 +215,8 @@ fn shell_primary_token(daemon_sid: &str) -> io::Result<OwnedHandle> {
     let shell_token = OwnedHandle(shell_token);
     check_ui_token(&shell_token, daemon_sid)?;
     let mut primary: HANDLE = std::ptr::null_mut();
-    // `CreateProcessWithTokenW` 经由 Secondary Logon (seclogon) 服务创建进程，
-    // 内部必须具备 `TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID` 句柄权限，否则报 ERROR_ACCESS_DENIED (5)。
-    // `DuplicateTokenEx` 授予该句柄掩码本身不需要 `SeTcbPrivilege`。
+    // Windows 11 26100 实测缺少 TOKEN_ADJUST_SESSIONID 时，复制成功但
+    // CreateProcessWithTokenW 返回 ERROR_ACCESS_DENIED。这里只申请句柄访问权，不更改会话。
     let access = TOKEN_QUERY
         | TOKEN_DUPLICATE
         | TOKEN_ASSIGN_PRIMARY

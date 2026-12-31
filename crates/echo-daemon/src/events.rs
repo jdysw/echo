@@ -58,6 +58,10 @@ impl Daemon {
 
     pub fn on_foreground(&mut self, hwnd: HWND) {
         self.sync_config_if_changed();
+        self.apply_foreground(hwnd);
+    }
+
+    fn apply_foreground(&mut self, hwnd: HWND) {
         self.media_source = None;
         if !self.rec.is_recording() {
             self.stop_uwp_retry();
@@ -112,6 +116,13 @@ impl Daemon {
         }
     }
 
+    fn exclude_foreground(&mut self, now: i64) {
+        self.rec.set_foreground(None, now);
+        self.media_source = None;
+        self.input.reset();
+        self.gamepad.reset();
+    }
+
     fn set_app_path(&mut self, path: &str, now: i64) -> bool {
         let name = file_name(path);
         // 锁屏界面不算使用某个应用
@@ -119,10 +130,7 @@ impl Daemon {
             || self.config.record.is_excluded_path(path)
             || name.eq_ignore_ascii_case("LockApp.exe")
         {
-            self.rec.set_foreground(None, now);
-            // 排除期间按住的键和未满一格的滚轮余量不带去下一个应用
-            self.input.reset();
-            self.gamepad.reset();
+            self.exclude_foreground(now);
             return false;
         }
         let key = path.to_lowercase();
@@ -165,9 +173,6 @@ impl Daemon {
                 self.input.reset();
                 self.gamepad.reset();
                 self.rec.set_locked(false, now);
-                if self.config.record.keyboard_hook {
-                    self.sync_keyboard_backend(true);
-                }
                 self.sync_foreground();
                 self.on_ritual_event(SessionEvent::Unlock);
                 self.run_reminders(now);
@@ -205,9 +210,6 @@ impl Daemon {
                 self.input.reset();
                 self.gamepad.reset();
                 self.rec.set_sleeping(false, now);
-                if self.config.record.keyboard_hook {
-                    self.sync_keyboard_backend(true);
-                }
                 self.sync_foreground();
                 // 唤醒后多半停在锁屏界面：那就等解锁时再判定早安，免得卡片藏在锁屏后面
                 if !self.rec.is_locked() {
@@ -254,8 +256,7 @@ impl Daemon {
         }
     }
 
-    /// 界面保存配置后是先写文件再排队发 `ReloadConfig`；如果前台切换的消息先被处理，
-    /// 就按旧配置漏记了刚被排除/允许的应用。前台事件进来时先比对文件时间戳，变了就立刻重读。
+    /// 配置先落盘，管道通知稍后到达。切换前台和定时检查时先核对版本。
     pub(crate) fn sync_config_if_changed(&mut self) {
         let stamp = config_stamp(&self.config_path);
         if stamp.is_some() && stamp != self.config_stamp {
@@ -263,23 +264,30 @@ impl Daemon {
         }
     }
 
-    pub fn reload_config(&mut self) {
+    pub fn reload_config(&mut self) -> bool {
         let stamp = config_stamp(&self.config_path);
         let next = match Config::load(&self.config_path) {
             Ok(cfg) => cfg,
             Err(e) => {
                 echo_core::log_warn!("配置读取失败，沿用当前记录规则：{e}");
-                return;
+                return false;
             }
         };
         // 只有成功读到配置才更新戳记；读取失败时保留旧戳记，下次前台/计时器事件还会再试
         self.config_stamp = stamp;
         let filter_changed = !self.config.record.same_app_filter(&next.record);
-        let kbd_hook_changed = self.config.record.keyboard_hook != next.record.keyboard_hook;
         let paths_changed = self.config.record.excluded_paths != next.record.excluded_paths;
         if self.config.record.shortcuts != next.record.shortcuts {
             self.rec.set_shortcuts(&next.record.shortcuts);
         }
+        if self.config.sync != next.sync {
+            self.sync_worker
+                .configure(self.hwnd, &self.config_path, &next.sync);
+        }
+        let reload_shortcuts = self.config.record.shortcut_capture_all
+            != next.record.shortcut_capture_all
+            || self.config.day_start() != next.day_start()
+            || self.config.record.utc_offset_minutes != next.record.utc_offset_minutes;
         if self.config.record.shortcut_capture_all != next.record.shortcut_capture_all {
             self.rec
                 .set_shortcut_capture_all(next.record.shortcut_capture_all);
@@ -288,10 +296,6 @@ impl Daemon {
             self.rec.close_web(now_unix());
         }
         self.config = next;
-        if kbd_hook_changed {
-            self.input.reset();
-            self.sync_keyboard_backend(false);
-        }
         let fixed = self.config.record.time_zone().fixed;
         if fixed != self.tz.fixed {
             self.rec.invalidate_time();
@@ -301,35 +305,30 @@ impl Daemon {
         if filter_changed {
             self.sync_app_filter();
         }
-        let mut keep_foreground = false;
         if filter_changed || paths_changed {
+            let record = &self.config.record;
             self.apps.retain(|path, _| {
-                let rec = &self.config.record;
-                !rec.is_excluded(file_name(path)) && !rec.is_excluded_path(path)
+                !record.is_excluded(file_name(path)) && !record.is_excluded_path(path)
             });
-            // 只有当前前台应用也被新规则排除时才清掉前台与输入状态；
-            // 改的是无关文件夹时保留正在计时的那段，免得被拆成两段、中间还漏记。
-            let fg_excluded = self
-                .rec
-                .current_app()
-                .is_some_and(|fg| self.apps.values().all(|&id| id != fg));
-            if fg_excluded {
-                self.rec.set_foreground(None, now_unix());
-                self.input.reset();
-                self.gamepad.reset();
-            } else {
-                keep_foreground = self.rec.current_app().is_some();
+            // 不影响当前应用的规则改动应保留原计时区间。原本没有计时的应用可能刚被允许。
+            if let Some(current) = self.rec.current_app() {
+                if !self.apps.values().any(|&id| id == current) {
+                    self.exclude_foreground(now_unix());
+                }
+            } else if self.rec.is_recording() {
+                self.apply_foreground(unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+                });
             }
         }
         self.rec.set_day_start(self.config.day_start());
-        self.scheduler.on_config(&self.config);
-        // 前台应用还在计时就保持原区间，不必也不能重新解析（会在秒边界上切段）；
-        // 其它情况（没在前台 / 被新规则排除 / 当前没有应用）照旧重新解析一次。
-        if !keep_foreground {
-            self.sync_foreground();
+        if reload_shortcuts {
+            self.restore_shortcut_limit(now_unix());
         }
+        self.scheduler.on_config(&self.config);
         self.refresh_tray(now_unix());
         echo_core::log_info!("已重新读取配置");
+        true
     }
 
     /// UI 删除全部数据之后：清空 app_id 缓存、未落盘数据和提醒状态，重新解析前台。
@@ -350,6 +349,7 @@ impl Daemon {
     pub fn on_time_change(&mut self) {
         self.tz.system.reload();
         self.rec.invalidate_time();
+        self.restore_shortcut_limit(now_unix());
     }
 
     // ------------------------------------------------------------ 托盘
@@ -487,8 +487,14 @@ impl Daemon {
             }
             Request::GetLiveDelta => (Response::LiveDelta(self.rec.live_delta(now)), false),
             Request::ReloadConfig => {
-                self.reload_config();
-                (Response::Ok, false)
+                let status = if self.reload_config() {
+                    Response::Ok
+                } else {
+                    Response::Error {
+                        message: "配置读取失败，仍在使用原来的记录规则".into(),
+                    }
+                };
+                (status, false)
             }
             Request::Pause { duration } => {
                 self.pause(duration);
@@ -512,6 +518,16 @@ impl Daemon {
             Request::DataReset => {
                 self.data_reset();
                 (Response::Ok, false)
+            }
+            Request::SyncNow => {
+                let reply = if self.sync_worker.wake() {
+                    Response::Ok
+                } else {
+                    Response::Error {
+                        message: "多端同步未启动".into(),
+                    }
+                };
+                (reply, false)
             }
             Request::Status => (
                 Response::Status(DaemonStatus {
@@ -627,6 +643,7 @@ mod tests {
             echo_core::Db::open_in_memory().unwrap(),
             Config::default(),
             Default::default(),
+            Default::default(),
         )
     }
 
@@ -655,6 +672,21 @@ mod tests {
     }
 
     #[test]
+    fn folder_exclusion_overrides_allowed_name_before_registering_app() {
+        let mut d = test_daemon();
+        d.config.record.allowlist_enabled = true;
+        d.config.record.allowed_apps.push("game.exe".into());
+        d.config.record.excluded_paths.push(r"D:\Games".into());
+        let path = r"D:\Games\Arcade\game.exe";
+        assert!(!d.set_app_path(path, 5));
+        assert_eq!(d.db.find_app(path).unwrap(), None);
+        assert!(d.apps.is_empty());
+        d.apps.insert(r"d:\games2\game.exe".into(), 4);
+        assert!(d.set_app_path(r"D:\Games2\game.exe", 10));
+        assert_eq!(d.rec.current_app(), Some(4));
+    }
+
+    #[test]
     fn reload_keeps_foreground_when_unrelated_folder_is_excluded() {
         let dir = std::env::temp_dir().join(format!("echo-reload-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -666,6 +698,7 @@ mod tests {
             echo_core::Db::open_in_memory().unwrap(),
             cfg,
             path.clone(),
+            dir.join("echo.db"),
         );
         d.apps.insert(r"c:\work.exe".into(), 1);
         d.apps.insert(r"d:\games\game.exe".into(), 2);
@@ -674,7 +707,10 @@ mod tests {
         let mut next = d.config.clone();
         next.record.excluded_paths = vec![r"D:\Games".into()];
         next.save(&path).unwrap();
-        d.reload_config();
+        assert!(matches!(
+            d.handle_request(Request::ReloadConfig).0,
+            Response::Ok
+        ));
 
         // 排除别的文件夹不应该打断当前应用正在计时的那段：
         // 重载后仍然只有一段从 100 开始、还没结束的前台区间
@@ -694,7 +730,26 @@ mod tests {
         assert_eq!(d.rec.current_app(), Some(1));
         assert!(d.apps.contains_key(r"c:\work.exe"));
         assert!(!d.apps.contains_key(r"d:\games\game.exe"));
-        let _ = std::fs::remove_dir_all(&dir);
+
+        // 保存后尚未收到 ReloadConfig，切窗之前就应按新规则停止计数。
+        next.record.excluded_paths.push(r"C:\".into());
+        next.save(&path).unwrap();
+        d.sync_config_if_changed();
+        assert_eq!(d.rec.current_app(), None);
+        assert!(!d.set_app_path(r"C:\work.exe", 130));
+        assert!(d.apps.is_empty());
+
+        // 错误的配置不能撤掉已生效的排除规则。
+        std::fs::write(&path, "[record").unwrap();
+        d.sync_config_if_changed();
+        assert!(matches!(
+            d.handle_request(Request::ReloadConfig).0,
+            Response::Error { .. }
+        ));
+        assert!(!d.set_app_path(r"C:\work.exe", 140));
+        drop(d);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -729,7 +784,7 @@ mod tests {
         unsafe {
             crate::wndproc(
                 std::ptr::null_mut(),
-                foreground::WM_APP_FOREGROUND,
+                crate::messages::FOREGROUND,
                 hidden as usize,
                 0,
             )

@@ -26,9 +26,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::foreground::Hook;
 use crate::gamepad::GamepadTracker;
 use crate::input::InputTracker;
+use crate::keyhook::KeyHook;
 use crate::pipe::PipeServer;
 use crate::recorder::Recorder;
 use crate::scheduler::Scheduler;
+use crate::sync::SyncWorker;
 use crate::toast::Toaster;
 use crate::tray::{Tray, format_duration};
 use crate::tz::Win32Tz;
@@ -56,6 +58,8 @@ pub const META_PAUSE: &str = "daemon.paused_until";
 const UPDATE_FIRST_DELAY: i64 = 10 * 60;
 /// 之后每隔多久启动一次检查（Echo.exe 内部还会按 20 小时节流）
 const UPDATE_EVERY: i64 = 6 * 3600;
+/// 怀疑低级键盘钩子被系统静默移除后，重装的最小冷却间隔（秒）
+const KEY_HOOK_REINSTALL_COOLDOWN: i64 = 60;
 
 pub struct Daemon {
     pub hwnd: HWND,
@@ -74,7 +78,8 @@ pub struct Daemon {
     pub tray: Tray,
     pub pipe: Option<PipeServer>,
     pub hook: Option<Hook>,
-    pub kbd_hook: Option<crate::kbd_hook::KbdHook>,
+    pub key_hook: Option<KeyHook>,
+    last_key_hook_reinstall: i64,
     pub scheduler: Scheduler,
     pub toaster: Toaster,
     pub started_at: i64,
@@ -93,13 +98,17 @@ pub struct Daemon {
     pub quitting: bool,
     /// 下一次启动后台检查更新的时间（Unix 秒）
     next_update_check: i64,
+    /// 多端同步后台线程
+    pub sync_worker: SyncWorker,
 }
 
 impl Daemon {
-    pub fn new(hwnd: HWND, db: Db, config: Config, config_path: PathBuf) -> Self {
+    pub fn new(hwnd: HWND, db: Db, config: Config, config_path: PathBuf, db_path: PathBuf) -> Self {
         let now = now_unix();
         let mut rec = Recorder::new(config.day_start());
         rec.set_shortcuts(&config.record.shortcuts);
+        let mut sync_worker = SyncWorker::new(db_path);
+        sync_worker.configure(hwnd, &config_path, &config.sync);
         rec.set_shortcut_capture_all(config.record.shortcut_capture_all);
         let config_stamp = config_stamp(&config_path);
         Daemon {
@@ -115,12 +124,13 @@ impl Daemon {
             config_path,
             config_stamp,
             input: InputTracker::default(),
-            gamepad: GamepadTracker::new(),
+            gamepad: GamepadTracker::default(),
             apps: HashMap::new(),
             tray: Tray::new(hwnd),
             pipe: None,
             hook: None,
-            kbd_hook: None,
+            key_hook: None,
+            last_key_hook_reinstall: 0,
             scheduler: Scheduler::default(),
             toaster: Toaster::default(),
             started_at: now,
@@ -139,14 +149,36 @@ impl Daemon {
             quitting: false,
             // 开机后先等 10 分钟，不和登录时的其他程序抢资源
             next_update_check: now + UPDATE_FIRST_DELAY,
+            sync_worker,
+        }
+    }
+
+    pub fn restore_shortcut_limit(&mut self, now: i64) {
+        if !self.config.record.shortcut_capture_all {
+            return;
+        }
+        let day = daytime::logical_day(now, self.config.day_start(), &self.tz);
+        match self.db.local_shortcuts(&daytime::day_key(day)) {
+            Ok(names) => self.rec.restore_shortcuts(&names, now, &self.tz),
+            Err(e) => echo_core::log_warn!("读取今日快捷键失败：{e}"),
         }
     }
 
     pub fn start(&mut self) {
         let now = now_unix();
+        self.restore_shortcut_limit(now);
         self.sync_app_filter();
         let hwnd = self.hwnd;
-        self.sync_keyboard_backend(false);
+        if !input::register(hwnd) {
+            echo_core::log_error!("注册 Raw Input 失败");
+        }
+        self.key_hook = KeyHook::install(hwnd);
+        if self.key_hook.is_none() {
+            echo_core::log_warn!("安装低级键盘钩子失败，全局快捷键可能漏记");
+        } else {
+            self.input
+                .mark_hook_reinstalled(crate::keyhook::callback_count());
+        }
         self.hook = Hook::install(hwnd);
         if self.hook.is_none() {
             echo_core::log_error!("SetWinEventHook 失败");
@@ -203,7 +235,7 @@ impl Daemon {
         self.scheduler = Scheduler::load(&self.db);
 
         self.sync_foreground();
-        self.poll_gamepad();
+        self.poll_gamepad(true);
         self.flush(now, now);
         self.refresh_tray(now);
 
@@ -234,28 +266,14 @@ impl Daemon {
         self.rec.cut_at(last, now)
     }
 
-    pub fn poll_gamepad(&mut self) {
-        let idle_secs = i64::from(self.config.record.idle_secs());
-        let Daemon {
-            hwnd,
-            gamepad,
-            rec,
-            tz,
-            ..
-        } = self;
-        gamepad.poll(*hwnd, rec, tz, idle_secs);
-    }
-
-    pub fn probe_gamepad(&mut self) {
-        let idle_secs = i64::from(self.config.record.idle_secs());
-        let Daemon {
-            hwnd,
-            gamepad,
-            rec,
-            tz,
-            ..
-        } = self;
-        gamepad.probe(*hwnd, rec, tz, idle_secs);
+    pub fn poll_gamepad(&mut self, discover: bool) {
+        self.gamepad.poll(
+            self.hwnd,
+            &mut self.rec,
+            &self.tz,
+            i64::from(self.config.record.idle_secs()),
+            discover,
+        );
     }
 
     fn watching(&self) -> bool {
@@ -403,7 +421,7 @@ impl Daemon {
         }
 
         if self.rec.is_recording() {
-            self.probe_gamepad();
+            self.poll_gamepad(true);
             let last = idle::last_input_ts(now).max(self.gamepad.last_input_ts());
             let elapsed = now - last;
             let threshold = self.config.record.idle_secs() as i64;
@@ -420,7 +438,11 @@ impl Daemon {
                 self.rec.note_input(last, threshold);
             }
         }
+        if crate::keyhook::take_dropped() {
+            echo_core::log_warn!("低级键盘钩子消息队列已满，正在校正按键状态");
+        }
         self.input.reconcile_keys();
+        self.maybe_reinstall_key_hook(now);
 
         if now - self.last_flush_try >= FLUSH_SECS || now < self.last_flush_try {
             let cut = self.commit_point(now);
@@ -446,35 +468,28 @@ impl Daemon {
         }
     }
 
-    /// 退出前：记事件、结束区间、落盘、移除托盘。
-    /// 按 `config.record.keyboard_hook` 切换键盘采集后端（底层钩子 / Raw Input），鼠标始终走 Raw Input。
-    pub fn sync_keyboard_backend(&mut self, force_reinstall: bool) {
-        let hwnd = self.hwnd;
-        if self.config.record.keyboard_hook {
-            if force_reinstall || self.kbd_hook.is_none() {
-                self.kbd_hook = None;
-                self.kbd_hook = crate::kbd_hook::KbdHook::install(hwnd);
-            }
-            if self.kbd_hook.is_some() {
-                if !input::register(hwnd, false) {
-                    echo_core::log_error!("注册鼠标 Raw Input 失败");
-                }
-                echo_core::log_info!("键盘采集后端：底层钩子 (WH_KEYBOARD_LL)");
-                return;
-            }
-            echo_core::log_warn!("挂载底层键盘钩子失败，已回退 Raw Input");
-        } else {
-            self.kbd_hook = None;
+    /// 如果持续收到物理 Raw 按键但低级钩子毫无反应，尝试卸载并重新安装钩子。
+    fn maybe_reinstall_key_hook(&mut self, now: i64) {
+        if self.key_hook.is_none()
+            || !self.input.needs_hook_reinstall()
+            || now - self.last_key_hook_reinstall < KEY_HOOK_REINSTALL_COOLDOWN
+        {
+            return;
         }
-        if !input::register(hwnd, true) {
-            echo_core::log_error!("注册 Raw Input 失败");
+        self.last_key_hook_reinstall = now;
+        self.key_hook = None;
+        self.key_hook = KeyHook::install(self.hwnd);
+        self.input
+            .mark_hook_reinstalled(crate::keyhook::callback_count());
+        if self.key_hook.is_some() {
+            echo_core::log_warn!("低级键盘钩子疑似已被系统超时移除，已重新安装");
         } else {
-            echo_core::log_info!("键盘采集后端：Raw Input");
+            echo_core::log_warn!("重新安装低级键盘钩子失败，暂退回纯 Raw Input");
         }
     }
 
+    /// 退出前：记事件、结束区间、落盘、移除托盘。
     pub fn shutdown(&mut self, kind: SysEventKind) {
-        self.kbd_hook = None;
         if self.quitting {
             return;
         }
@@ -498,6 +513,7 @@ impl Daemon {
             }
         }
         self.hook = None;
+        self.key_hook = None;
         echo_core::log_info!("daemon 退出（{kind:?}）");
     }
 }

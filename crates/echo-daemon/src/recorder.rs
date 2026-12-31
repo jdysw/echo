@@ -350,6 +350,11 @@ impl Recorder {
         self.counts.set_shortcuts(&mut self.pending, names);
     }
 
+    pub fn restore_shortcuts(&mut self, names: &[String], now: i64, tz: &dyn TimeZone) {
+        self.counts
+            .restore_shortcuts(&mut self.pending, names, now, tz);
+    }
+
     pub fn set_shortcut_capture_all(&mut self, enabled: bool) {
         self.counts
             .set_shortcut_capture_all(&mut self.pending, enabled);

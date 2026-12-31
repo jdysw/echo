@@ -10,7 +10,7 @@ use std::sync::mpsc;
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use super::keyboard::view::Period;
+use super::input_stats::{self, Period};
 use super::sync_model;
 use crate::app::AppCtx;
 use crate::ui_state::{self, UiState};
@@ -144,30 +144,19 @@ impl GamepadState {
     }
 
     fn shift(&self, delta: i32) {
-        use super::screen::period::{Mode, Period as Span};
         let cfg = self.ctx.config();
         let today = echo_core::daytime::logical_day(
             crate::clock::now_unix(),
             cfg.day_start(),
             &cfg.record.time_zone(),
         );
-        let mode = match self.period() {
-            Period::Today => Mode::Day,
-            Period::Week => Mode::Week,
-            Period::Month => Mode::Month,
-        };
-        let current = Span::containing(mode, self.anchor.get().unwrap_or(today));
-        let next = if delta < 0 {
-            current.prev()
-        } else {
-            current.next()
-        };
-        if next.first.year() >= 1970 {
-            self.anchor.set(
-                (delta != 0 && !next.contains(today) && next.first < today).then_some(next.first),
-            );
-            self.refresh(false);
-        }
+        self.anchor.set(input_stats::shift(
+            self.period(),
+            self.anchor.get(),
+            today,
+            delta,
+        ));
+        self.refresh(false);
     }
 
     fn refresh(&self, periodic: bool) {
@@ -213,7 +202,6 @@ impl GamepadState {
         d.set_has_data(v.has_data);
         d.set_range_label(v.range_label.into());
         d.set_total_buttons(v.total_buttons as f32);
-        d.set_buttons_line(v.buttons_line.into());
         d.set_top_button(v.top_button.into());
         d.set_peak_hour(v.peak_hour.into());
 
@@ -221,17 +209,14 @@ impl GamepadState {
         d.set_lstick_decimals(v.lstick.decimals);
         d.set_lstick_unit(v.lstick.unit.into());
         d.set_lstick_detail(v.lstick.detail.into());
-        d.set_lstick_line(v.lstick.line.into());
 
         d.set_rstick_distance(v.rstick.distance);
         d.set_rstick_decimals(v.rstick.decimals);
         d.set_rstick_unit(v.rstick.unit.into());
         d.set_rstick_detail(v.rstick.detail.into());
-        d.set_rstick_line(v.rstick.line.into());
 
         d.set_triggers(v.triggers as f32);
         d.set_triggers_detail(v.triggers_detail.into());
-        d.set_triggers_line(v.triggers_line.into());
 
         sync_model(
             &self.controls,

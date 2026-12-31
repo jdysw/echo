@@ -1,6 +1,7 @@
 //! 手柄统计页的后台查询线程：查只读数据库并合并 daemon 内存中尚未落盘的增量。
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use echo_core::daytime::{self, ConfiguredTz, DayStart, TimeZone};
 use echo_core::ipc::LiveDelta;
@@ -13,8 +14,7 @@ use super::layout::LayoutPreset;
 use super::view::{self, GamepadView};
 use crate::clock::now_unix;
 use crate::ipc_client;
-use crate::pages::keyboard::data::period_days;
-use crate::pages::keyboard::view::Period;
+use crate::pages::input_stats::{Period, period_days};
 use crate::pages::live::Stored;
 
 pub struct Job {
@@ -38,7 +38,25 @@ pub struct Output {
 #[derive(Default)]
 pub struct Worker {
     db: Option<Db>,
-    stored: Option<Stored<GamepadSummary>>,
+    stored: Option<Stored<(GamepadSummary, Rc<AppLabels>)>>,
+}
+
+#[derive(Default)]
+struct AppLabels {
+    rules: app_display::DisplayRules,
+    names: HashMap<AppId, String>,
+}
+
+impl AppLabels {
+    fn read(db: &Db) -> echo_core::db::Result<Self> {
+        let rules = app_display::DisplayRules::read(db.conn())?;
+        let names = db
+            .apps()?
+            .into_iter()
+            .map(|app| (app.id, rules.label(&app).to_owned()))
+            .collect();
+        Ok(Self { rules, names })
+    }
 }
 
 fn empty_summary(range: TimeRange) -> GamepadSummary {
@@ -134,31 +152,20 @@ impl Worker {
         let range = TimeRange::from(daytime::days_range(first, last, start, &tz));
         let queried = db.and_then(|db| {
             Stored::read(&mut stored, db, range, || {
-                stats::gamepad_summary(db.conn(), first, last, start, &tz)
+                let summary = stats::gamepad_summary(db.conn(), first, last, start, &tz)?;
+                Ok((summary, Rc::new(AppLabels::read(db)?)))
             })
             .map_err(|e| echo_core::log_warn!("手柄统计：查询失败：{e}"))
             .ok()
         });
-        let rules = db
-            .and_then(|db| app_display::DisplayRules::read(db.conn()).ok())
-            .unwrap_or_default();
-        let app_names: HashMap<AppId, String> = db
-            .map(|db| {
-                db.apps()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|a| (a.id, rules.label(&a).to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
         let defer = job.periodic
             && ((daemon_running && delta.is_none())
                 || (db.is_some() && (snapshot.is_none() || queried.is_none())));
         drop(snapshot);
         self.stored = stored;
 
-        let mut summary = queried.unwrap_or_else(|| empty_summary(range));
+        let (mut summary, labels) =
+            queried.unwrap_or_else(|| (empty_summary(range), Rc::default()));
         if let Some(d) = &delta {
             merge_delta(&mut summary, d, &tz);
         }
@@ -167,7 +174,7 @@ impl Worker {
             let mut merged: HashMap<AppId, GamepadCounts> = HashMap::new();
             for row in &summary.apps {
                 merged
-                    .entry(rules.primary(row.app_id))
+                    .entry(labels.rules.primary(row.app_id))
                     .or_default()
                     .add(&row.counts);
             }
@@ -184,9 +191,7 @@ impl Worker {
             });
         }
 
-        let mut view = view::build(
-            job.period, job.preset, today, first, last, &summary, &app_names,
-        );
+        let mut view = view::build(job.period, job.preset, first, last, &summary, &labels.names);
         let past = last < today;
         if past {
             view.range_label = if first == last {
@@ -194,17 +199,6 @@ impl Worker {
             } else {
                 format!("{first} – {last}")
             };
-            for text in [
-                &mut view.buttons_line,
-                &mut view.lstick.line,
-                &mut view.rstick.line,
-                &mut view.triggers_line,
-            ] {
-                *text = text
-                    .replace("今天", "这天")
-                    .replace("本周", "这周")
-                    .replace("这个月", "该月");
-            }
         }
 
         Output {

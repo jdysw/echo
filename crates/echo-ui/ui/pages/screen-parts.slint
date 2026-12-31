@@ -172,21 +172,18 @@ export component ScreenTreemapCard inherits Card {
     title: "时长拼图";
     spacing: Theme.space-12;
 
-    ScreenTreemapCanvas {
-        // 比原来加高 25%，给下方文案留出空间
-        height: Layout.compact ? 270px : 340px;
+    canvas := ScreenTreemapCanvas {
+        height: Layout.compact ? 240px : 292px;
         blocks: ScreenData.treemap;
         grow: root.grow;
         open(app-id) => { ScreenData.open-app(app-id); }
         resized(width, height) => { ScreenData.treemap-resized(width, height); }
     }
-    if ScreenData.treemap-quip != "": Label {
-        text: ScreenData.treemap-quip;
-        style: Theme.body;
+    Label {
+        text: canvas.detail != "" ? canvas.detail : ScreenData.treemap-summary;
+        style: Theme.caption;
         color: Theme.text-2;
-        horizontal-alignment: left;
-        wrap: word-wrap;
-        vertical-stretch: 0;
+        overflow: elide;
     }
 }
 

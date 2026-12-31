@@ -3,7 +3,8 @@
 
 import { Theme } from "../theme.slint";
 import { ScrollView, PageHeader, Card, Label, Divider, VDivider, Dropdown, Switch, Button, ButtonKind, Icon, Icons, Bobo, BoboPose } from "../components.slint";
-import { SettingsNav, ThemeChoice, SettingRow, AccentSwatch, CustomAccentSwatch, AppPicker, ConfirmDialog } from "settings-parts.slint";
+import { SettingsNav, ThemeChoice, SettingRow, AccentSwatch, AppPicker, ConfirmDialog } from "settings-parts.slint";
+import { SyncData, SyncSection, SyncDialogs } from "settings-sync.slint";
 import { DeveloperPanel } from "developer.slint";
 import { MigrationPage, MigrationData } from "migration.slint";
 import { BirthdayPicker, BirthdayData } from "../components/celebrate-birthday.slint";
@@ -26,8 +27,10 @@ export global SettingsData {
     in-out property <bool> custom-accent-active;
     in-out property <string> custom-accent-hex: "#F27A3E";
     in-out property <string> custom-accent-error;
+    in property <bool> appearance-failed;
     /// 主题：0 浅色 / 1 深色 / 2 跟随系统
     in-out property <int> theme-index: 2;
+    in property <string> default-font-name;
     in property <[string]> font-options;
     in-out property <int> font-index;
     in-out property <string> font-label;
@@ -36,6 +39,8 @@ export global SettingsData {
     callback set-accent(index: int);
     callback set-custom-accent(hex: string);
     callback pick-custom-accent();
+    callback edit-accent();
+    in property <bool> picking-color;
     callback set-theme(index: int);
     callback set-font(index: int);
     callback filter-fonts(query: string);
@@ -68,8 +73,6 @@ export global SettingsData {
     callback export-web();
     in-out property <bool> allowlist;
     callback set-allowlist(enabled: bool);
-    in-out property <bool> keyboard-hook: true;
-    callback set-keyboard-hook(enabled: bool);
     in property <[ListedApp]> listed;
     callback add-listed(exe: string);
     callback remove-listed(exe: string);
@@ -209,6 +212,11 @@ export component SettingsPage {
                     if root.section == 0: VerticalLayout {
                         spacing: Theme.space-12;
                         Label { text: "界面主题"; style: Theme.heading; }
+                        if SettingsData.appearance-failed: Label {
+                            text: "外观未保存，请检查数据目录的写入权限。";
+                            color: Theme.danger;
+                            wrap: word-wrap;
+                        }
                         HorizontalLayout {
                             spacing: Theme.space-16;
                             for name[i] in ["浅色", "深色", "跟随系统"]: ThemeChoice {
@@ -221,7 +229,7 @@ export component SettingsPage {
                         SettingRow {
                             title: "强调色";
                             description: (SettingsData.custom-accent-active
-                                ? "自定义 " + SettingsData.custom-accent-hex
+                                ? "自定义"
                                 : root.accent-names[SettingsData.accent-index]) + " · 用于导航、按钮和图表";
                             HorizontalLayout {
                                 spacing: Theme.space-8;
@@ -234,14 +242,15 @@ export component SettingsPage {
                                         SettingsData.set-accent(i);
                                     }
                                 }
-                                CustomAccentSwatch {
+                                AccentSwatch {
+                                    custom: true;
+                                    name: "自定义强调色";
                                     selected: SettingsData.custom-accent-active;
-                                    fill: Theme.custom-accent-color;
                                     clicked => { root.custom-accent-open = !root.custom-accent-open; }
                                 }
                             }
                         }
-                        if root.custom-accent-open || SettingsData.custom-accent-active: VerticalLayout {
+                        if root.custom-accent-open: VerticalLayout {
                             spacing: Theme.space-8;
                             HorizontalLayout {
                                 spacing: Theme.space-8;
@@ -272,7 +281,7 @@ export component SettingsPage {
                                         font-size: Theme.body.size;
                                         vertical-alignment: center;
                                         accessible-label: "自定义强调色十六进制值";
-                                        edited => { SettingsData.custom-accent-error = ""; }
+                                        edited => { SettingsData.edit-accent(); SettingsData.custom-accent-error = ""; }
                                         accepted => { SettingsData.set-custom-accent(self.text); }
                                     }
                                 }
@@ -282,6 +291,7 @@ export component SettingsPage {
                                 }
                                 Button {
                                     text: "拾色器";
+                                    enabled: !SettingsData.picking-color;
                                     kind: ButtonKind.secondary;
                                     clicked => { SettingsData.pick-custom-accent(); }
                                 }
@@ -298,14 +308,15 @@ export component SettingsPage {
                     // ------------------------------------------------ 文本
                     if root.section == 0: Card {
                         flat: true;
-                        title: "文本";
+                        title: "字体与文字大小";
                         spacing: 0;
                         SettingRow {
                             title: "字体";
-                            description: "界面显示使用的字体";
+                            description: "默认使用 " + SettingsData.default-font-name;
                             Dropdown {
-                                width: 210px;
+                                width: 232px;
                                 horizontal-stretch: 0;
+                                accessible-label: "界面字体";
                                 searchable: true;
                                 search-placeholder: "搜索字体";
                                 selected-text: SettingsData.font-label;
@@ -318,10 +329,11 @@ export component SettingsPage {
                         Divider { }
                         SettingRow {
                             title: "文字大小";
-                            description: "调整界面文字的显示比例";
+                            description: "调整窗口中的文字大小";
                             Dropdown {
-                                width: 210px;
+                                width: 232px;
                                 horizontal-stretch: 0;
+                                accessible-label: "文字大小";
                                 items: SettingsData.font-size-options;
                                 current-index <=> SettingsData.font-size-index;
                                 selected(i) => { SettingsData.set-font-size(i); }
@@ -386,7 +398,7 @@ export component SettingsPage {
                         SettingRow {
                             title: "生日";
                             description-danger: BirthdayData.failed;
-                            description: BirthdayData.failed ? "保存失败，本次运行仍生效"
+                            description: BirthdayData.failed ? "未能保存，请检查配置文件的写入权限"
                                 : BirthdayData.preview + (BirthdayData.calendar == 2
                                     ? "\n无对应闰月时按同名月份过，三十遇小月改为廿九"
                                     : BirthdayData.calendar == 1 ? "\n三十遇小月改为廿九" : "");
@@ -406,7 +418,7 @@ export component SettingsPage {
                         spacing: 0;
 
                         if SettingsData.record-failed: Label {
-                            text: "保存失败，已恢复之前的记录规则。请检查数据目录的写入权限。";
+                            text: "未保存更改。请检查 config.toml 格式及数据目录的读写权限。";
                             color: Theme.danger;
                             wrap: word-wrap;
                         }
@@ -442,16 +454,6 @@ export component SettingsPage {
                                 placeholder: SettingsData.idle-text;
                                 current-index <=> SettingsData.idle-index;
                                 selected(i) => { SettingsData.set-idle(i); }
-                            }
-                        }
-                        Divider { }
-                        SettingRow {
-                            title: "底层键盘钩子（捕获系统快捷键）";
-                            description: "使用低级键盘钩子统计 Win+D / Win+E / Win+V 等系统热键；若与反作弊游戏冲突可关闭以切回 Raw Input";
-                            Switch {
-                                accessible-name: "底层键盘钩子";
-                                checked <=> SettingsData.keyboard-hook;
-                                toggled(on) => { SettingsData.set-keyboard-hook(on); }
                             }
                         }
                         Divider { }
@@ -497,7 +499,7 @@ export component SettingsPage {
                                         max-width: 200px;
                                         text: app.exe;
                                         style: Theme.caption;
-                                        color: Theme.text-3;
+                                        color: Theme.text-2;
                                     }
                                     Button {
                                         kind: ButtonKind.text;
@@ -509,10 +511,8 @@ export component SettingsPage {
                         }
                         Divider { }
                         SettingRow {
-                            title: "排除路径";
-                            description: SettingsData.excluded-paths.length == 0
-                                ? "选择文件夹后，其中的程序及其子目录都不统计使用时间和输入"
-                                : "已排除 " + SettingsData.excluded-paths.length + " 个文件夹，其中的程序不统计使用时间和输入";
+                            title: "排除文件夹";
+                            description: "包含子文件夹，白名单中的应用也会排除。已有记录保留。";
                             Button {
                                 text: "选择文件夹";
                                 icon: Icons.plus;
@@ -522,7 +522,7 @@ export component SettingsPage {
                         if SettingsData.excluded-paths.length > 0: VerticalLayout {
                             padding-bottom: Theme.space-4;
                             for folder in SettingsData.excluded-paths: Rectangle {
-                                height: 40px;
+                                height: max(40px, path-label.preferred-height + Theme.space-12);
                                 border-radius: Theme.radius-sm;
                                 background: path-ta.has-hover ? Theme.surface-2 : Theme.transparent;
                                 path-ta := TouchArea { }
@@ -530,9 +530,10 @@ export component SettingsPage {
                                     padding-left: Theme.space-12;
                                     spacing: Theme.space-12;
                                     cross-axis-alignment: center;
-                                    Label {
+                                    path-label := Label {
                                         horizontal-stretch: 1;
-                                        overflow: elide;
+                                        min-width: 0px;
+                                        wrap: char-wrap;
                                         text: folder;
                                     }
                                     Button {
@@ -545,8 +546,10 @@ export component SettingsPage {
                         }
                     }
 
+                    if root.section == 2: SyncSection { }
+
                     // ------------------------------------------------ 隐私与数据
-                    if root.section == 2: Card {
+                    if root.section == 3: Card {
                         title: "网站统计";
                         flat: true;
                         spacing: Theme.space-8;
@@ -562,7 +565,7 @@ export component SettingsPage {
                         if SettingsData.web-enabled: SettingRow {
                             title: "浏览器连接";
                             description: SettingsData.web-status;
-                            Button { text: "刷新"; kind: ButtonKind.secondary; clicked => { SettingsData.refresh-section(2); } }
+                            Button { text: "刷新"; kind: ButtonKind.secondary; clicked => { SettingsData.refresh-section(3); } }
                         }
                         if SettingsData.web-enabled: SettingRow {
                             title: "区分子域名";
@@ -608,7 +611,7 @@ export component SettingsPage {
                         }
                         if SettingsData.web-result != "": Label { text: SettingsData.web-result; color: Theme.text-2; wrap: word-wrap; }
                     }
-                    if root.section == 2: Card {
+                    if root.section == 3: Card {
                         flat: true;
                         title: "本机数据";
                         spacing: 0;
@@ -624,7 +627,7 @@ export component SettingsPage {
                             }
                             Label {
                                 horizontal-stretch: 1;
-                                text: "所有数据只保存在这台电脑上，Echo 不联网。按键只计数，不记录内容。";
+                                text: "数据默认只保存在本机。启用多端同步后，选定的存储服务会收到统计汇总和部分设置。";
                                 color: Theme.text-2;
                                 wrap: word-wrap;
                             }
@@ -706,13 +709,13 @@ export component SettingsPage {
                         }
                     }
 
-                    if root.section == 4: DeveloperPanel {
+                    if root.section == 5: DeveloperPanel {
                         status: SettingsData.pause-status;
                         version: SettingsData.version;
                     }
 
                     // ------------------------------------------------ 关于
-                    if root.section == 3: Card {
+                    if root.section == 4: Card {
                         flat: true;
                         spacing: Theme.space-16;
 
@@ -779,8 +782,7 @@ export component SettingsPage {
                             Credit { name: "Slint"; detail: "界面基于 Slint 构建，GPL-3.0 许可 · slint.dev"; }
                             Credit { name: "Lucide"; detail: "图标，ISC 许可 · lucide.dev"; }
                             Credit { name: "SQLite"; detail: "本地数据库，公有领域 · sqlite.org"; }
-                            Credit { name: "HarmonyOS Sans"; detail: "界面字体，HarmonyOS Sans Fonts License"; }
-                            Credit { name: "Rust crates"; detail: "rusqlite、serde、toml、time、windows-sys 等，MIT / Apache-2.0 许可"; }
+                            Credit { name: "Rust crates"; detail: "各项依赖及许可见安装目录的 THIRD-PARTY-NOTICES.txt"; }
                         }
                     }
                 }
@@ -814,10 +816,15 @@ export component SettingsPage {
         width: root.width;
         height: root.height;
         title: "删除全部数据？";
-        message: "将永久清空当前数据库中的使用记录、统计、成就和仪式。设置、导出文件和 backups 中的导入前备份会保留。";
+        message: "将清空本机的使用记录、统计、成就和仪式。设置、快照、导出和导入前备份会保留。下次同步会移除本机上传的记录，并重新下载其他设备的汇总。";
         confirm-text: SettingsData.deleting ? "正在删除…" : "删除";
         busy: SettingsData.deleting;
         confirmed => { SettingsData.delete-all(); }
         cancelled => { SettingsData.confirm-delete = false; }
+    }
+    if SyncData.sync-editing || SyncData.sync-provider-picker-open
+        || SyncData.sync-snapshots-open || SyncData.confirm-sync-rollback: SyncDialogs {
+        width: root.width;
+        height: root.height;
     }
 }
