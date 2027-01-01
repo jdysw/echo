@@ -90,6 +90,8 @@ pub struct Daemon {
     suspend_notify: HPOWERNOTIFY,
     last_minute: i64,
     pub maintenance: Option<crate::win::OwnedHandle>,
+    pub(crate) db_path: PathBuf,
+    pub(crate) db_detached: bool,
     pub paused_until: Option<i64>,
     pub last_fg: HWND,
     pub browsers: std::collections::BTreeMap<String, i64>,
@@ -107,7 +109,7 @@ impl Daemon {
         let now = now_unix();
         let mut rec = Recorder::new(config.day_start());
         rec.set_shortcuts(&config.record.shortcuts);
-        let mut sync_worker = SyncWorker::new(db_path);
+        let mut sync_worker = SyncWorker::new(db_path.clone());
         sync_worker.configure(hwnd, &config_path, &config.sync);
         rec.set_shortcut_capture_all(config.record.shortcut_capture_all);
         let config_stamp = config_stamp(&config_path);
@@ -141,6 +143,8 @@ impl Daemon {
             suspend_notify: 0,
             last_minute: now / 60,
             maintenance: None,
+            db_path,
+            db_detached: false,
             paused_until: None,
             last_fg: std::ptr::null_mut(),
             browsers: Default::default(),
